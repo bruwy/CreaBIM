@@ -156,6 +156,14 @@ enum PlanePick {
     Points(Vec<DVec3>),
 }
 
+/// The raw scene shown before Delete. It can be drawn with the surviving
+/// elements immediately, or in full again on Undo, while joins are rebuilt.
+struct DeletePreview {
+    before: Option<creabim_core::StepId>,
+    after: creabim_core::StepId,
+    scene: std::sync::Arc<Vec<SceneItem>>,
+}
+
 type GeometryKey = (
     (u64, u64),
     Selection,
@@ -266,6 +274,10 @@ pub struct CreaBimApp {
     aspect: f32,
     viewport: Option<Viewport3d>,
     geometry_key: Option<GeometryKey>,
+    displayed_source: Option<std::sync::Arc<Vec<SceneItem>>>,
+    delete_preview: Option<DeletePreview>,
+    preview_revision: Option<u64>,
+    delete_spans: Vec<crate::render3d::ItemSpan>,
     /// What the 3D grid lines were last built from (MU74: grids change
     /// no solid, so the scene's revision missed a stretched grid).
     grid_lines_key: u64,
@@ -748,6 +760,10 @@ impl CreaBimApp {
             aspect: 0.65,
             viewport,
             geometry_key: None,
+            displayed_source: None,
+            delete_preview: None,
+            preview_revision: None,
+            delete_spans: Vec::new(),
             grid_lines_key: 0,
             geometry_gen: 0,
             rendered: Default::default(),
@@ -890,6 +906,10 @@ impl CreaBimApp {
         self.plan.xray.clear();
         self.plan.hover = None;
         self.geometry_key = None;
+        self.displayed_source = None;
+        self.delete_preview = None;
+        self.delete_spans.clear();
+        self.preview_revision = None;
         self.drop_stale_selection();
         self.frame_all();
         // a project in feet and inches starts its doors and windows at its
@@ -3042,7 +3062,19 @@ impl CreaBimApp {
         // real delete: say how to take it down instead (MU100: deleted at
         // Existing, the owner looked for red dashes that never came)
         let hint = self.phase_delete_hint();
+        let before = self.doc.undo_steps().last().map(|step| step.id);
         let r = self.doc.commit(tx);
+        if r.is_ok() {
+            if let (Some(scene), Some(step)) =
+                (&self.displayed_source, self.doc.undo_steps().last())
+            {
+                self.delete_preview = Some(DeletePreview {
+                    before,
+                    after: step.id,
+                    scene: scene.clone(),
+                });
+            }
+        }
         self.report(
             r,
             format!("Deleted {name} and anything attached to it.{hint}"),
@@ -3348,6 +3380,29 @@ impl CreaBimApp {
         } else {
             model.scene_revision()
         };
+        // On the first frame after a Delete the existing buffers are already
+        // valid for everything that survived. Leave the worker snapshot for
+        // the next frame, so it cannot postpone this feedback.
+        let deleted = self.delete_preview.as_ref().is_some_and(|p| {
+            self.doc
+                .undo_steps()
+                .last()
+                .is_some_and(|s| s.id == p.after)
+        });
+        if deleted
+            && self.preview_revision != Some(model.revision())
+            && !self.delete_spans.is_empty()
+            && shown.is_some_and(|r| self.geometry_key.as_ref() == Some(&self.geometry_key_at(r)))
+        {
+            if let Some(vp) = &self.viewport {
+                vp.clear_items(rs, &self.delete_spans, model);
+                self.scene.retain(|item| model.get(item.id).is_some());
+                self.geometry_gen += 1;
+                self.preview_revision = Some(model.revision());
+                self.builds.repaint();
+                return;
+            }
+        }
         // a shape that stands alone, following the pointer: built again by
         // itself into the scene as it was, here and now
         let patched = || {
@@ -3363,6 +3418,7 @@ impl CreaBimApp {
             })
         };
         let ready = creabim_geom::shared_scene_ready(model).or_else(patched);
+        let mut preview = None;
         let (scene_rev, scene) = match ready {
             Some(s) => (now, s),
             None if !self.builds.enabled() || now == 0 => (now, creabim_geom::shared_scene(model)),
@@ -3382,7 +3438,19 @@ impl CreaBimApp {
             None => {
                 self.builds.start_scene(model);
                 self.builds.poll();
+                let step = self.doc.undo_steps().last().map(|s| s.id);
+                let fallback = self
+                    .delete_preview
+                    .as_ref()
+                    .filter(|p| step == Some(p.after) || step == p.before);
                 match self.builds.latest_scene() {
+                    Some((r, s)) if r == model.scene_revision() => (now, s),
+                    _ if fallback.is_some() => {
+                        // A provisional buffer must never be mistaken for the joined
+                        // scene, even though both represent the same document revision.
+                        preview = Some(model.revision());
+                        (shown.unwrap(), fallback.unwrap().scene.clone())
+                    }
                     Some((r, s)) if shown.is_none_or(|v| r > v) => (r, s),
                     _ => return,
                 }
@@ -3392,9 +3460,11 @@ impl CreaBimApp {
         // the selection is drawn over them by its own small pass
         // (rebuild_selection), so a click builds nothing here (MU39)
         let key = self.geometry_key_at(scene_rev);
-        if self.geometry_key.as_ref() == Some(&key) {
+        if self.geometry_key.as_ref() == Some(&key) && self.preview_revision == preview {
             return;
         }
+        self.preview_revision = preview;
+        self.displayed_source = Some(scene.clone());
         self.geometry_key = Some(key);
         self.geometry_gen += 1;
         let _perf = Perf::new("3d rebuild");
@@ -3412,8 +3482,11 @@ impl CreaBimApp {
             None => (*scene).clone(),
         };
         let left_out = self.hidden_in_3d();
-        self.scene
-            .retain(|i| !self.hidden.contains(&i.id) && !left_out.contains(&i.id));
+        self.scene.retain(|i| {
+            (scene_rev == now && preview.is_none() || model.get(i.id).is_some())
+                && !self.hidden.contains(&i.id)
+                && !left_out.contains(&i.id)
+        });
         // what was there before reads paler; what comes down, red
         let reads =
             creabim_core::phases::statuses(model, self.phase3d, &self.options3d, &self.ghost3d);
@@ -3551,6 +3624,15 @@ impl CreaBimApp {
             snaps::keep_all_edges();
         }
         // everything but the moving shape, set aside after the first pass
+        self.delete_spans.clear();
+        // The other passes can add geometry outside an item's face and edge
+        // buffers. Those views use the same filtered preview via a full upload.
+        let track_spans = live_key.is_none()
+            && cut_edges.is_empty()
+            && !self.plan_in_3d
+            && !self.shell.settings.hidden_colour_3d
+            && spot.is_empty()
+            && mode.rendered().is_none();
         let mut rest = None;
         for pass in 0..2 {
             if pass == 0 && hit {
@@ -3562,6 +3644,11 @@ impl CreaBimApp {
                     .is_some_and(|(_, ids)| ids.contains(&item.id));
                 if is_live != (pass == 1) {
                     continue;
+                }
+                if track_spans {
+                    let v = vertices.len() as u32;
+                    let e = 2 * ghost_lines.len() as u32;
+                    self.delete_spans.push((item.id, v..v, e..e));
                 }
                 let selected = spot.contains(&item.id);
                 // X-ray: what holds others turns see-through with its edges
@@ -3761,6 +3848,14 @@ impl CreaBimApp {
         for (a, b, c) in self.crop_frame_lines() {
             lines.push(line_vertex(a.as_vec3().to_array(), c));
             lines.push(line_vertex(b.as_vec3().to_array(), c));
+        }
+        let line_base = lines.len() as u32;
+        let mut ends = (vertices.len() as u32, 2 * ghost_lines.len() as u32);
+        for (_, faces, edges) in self.delete_spans.iter_mut().rev() {
+            let starts = (faces.start, edges.start);
+            faces.end = ends.0;
+            *edges = (line_base + starts.1)..(line_base + ends.1);
+            ends = starts;
         }
         for (a, b, c) in &ghost_lines {
             lines.push(line_vertex(a.as_vec3().to_array(), *c));

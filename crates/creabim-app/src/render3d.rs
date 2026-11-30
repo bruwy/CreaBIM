@@ -335,6 +335,13 @@ struct Targets {
     depth: wgpu::TextureView,
 }
 
+/// The portion of the shared face and edge vertex buffers owned by one scene item.
+pub(super) type ItemSpan = (
+    creabim_core::ElementId,
+    std::ops::Range<u32>,
+    std::ops::Range<u32>,
+);
+
 pub struct Viewport3d {
     shaded: wgpu::RenderPipeline,
     /// See-through surfaces, blended over the rest after it is drawn.
@@ -541,7 +548,7 @@ impl Viewport3d {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
                 contents: data,
-                usage,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
             })
         };
         // one vertex buffer for the opaque and the see-through triangles
@@ -567,6 +574,34 @@ impl Viewport3d {
         };
         self.line_mesh = line_mesh(lines);
         self.overlay_mesh = line_mesh(overlay);
+    }
+
+    /// Degenerate only the removed primitives. The next full upload replaces
+    /// these buffers as usual, including joins changed by the deletion.
+    pub(super) fn clear_items(
+        &self,
+        rs: &egui_wgpu::RenderState,
+        spans: &[ItemSpan],
+        model: &creabim_core::Model,
+    ) {
+        let mut encoder = rs.device.create_command_encoder(&Default::default());
+        let faces = self.triangles.as_ref().or(self.glass_mesh.as_ref());
+        let stride = std::mem::size_of::<Vertex>() as u64;
+        for (id, surface, edges) in spans {
+            if model.get(*id).is_some() {
+                continue;
+            }
+            for (mesh, range) in [(faces, surface), (self.line_mesh.as_ref(), edges)] {
+                if let Some(mesh) = mesh.filter(|_| !range.is_empty()) {
+                    encoder.clear_buffer(
+                        &mesh.vertices,
+                        stride * u64::from(range.start),
+                        Some(stride * u64::from(range.end - range.start)),
+                    );
+                }
+            }
+        }
+        rs.queue.submit([encoder.finish()]);
     }
 
     /// Replace the buffers of the shape that follows the pointer, kept

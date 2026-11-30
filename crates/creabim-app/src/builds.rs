@@ -86,6 +86,12 @@ impl Builds {
         self.ctx = Some(ctx);
     }
 
+    pub fn repaint(&self) {
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
+        }
+    }
+
     fn snapshot(&mut self, model: &Model) -> Arc<Model> {
         let rev = model.revision();
         match &self.snapshot {

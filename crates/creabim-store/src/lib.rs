@@ -13,6 +13,7 @@
 //! Older `.creabim.json` files are read with [`import_json`]; [`load`]
 //! accepts either format by extension.
 
+pub mod native_links;
 pub mod schema;
 mod store;
 
@@ -85,7 +86,7 @@ pub fn save(path: impl AsRef<Path>, doc: &Document) -> Result<()> {
 pub fn open(path: impl AsRef<Path>) -> Result<Document> {
     let mut conn = schema::open_existing(path.as_ref())?;
     let tx = conn.transaction()?;
-    Ok(read_document(&tx)?.0)
+    Ok(read_document(&tx, path.as_ref())?.0)
 }
 
 /// Read a legacy `.creabim.json` model. It has no history, so the document
@@ -208,7 +209,7 @@ pub(crate) fn save_fresh(path: &Path, doc: &Document) -> Result<Vec<i64>> {
         // a plain rollback journal, so the finished file is self-contained
         conn.pragma_update(None, "journal_mode", "DELETE")?;
         let tx = conn.transaction()?;
-        let seqs = write_document(&tx, doc, &project_name(path))?;
+        let seqs = write_document(&tx, doc, path)?;
         // SQLite fsyncs the file on commit (synchronous = FULL by default)
         tx.commit()?;
         conn.close().map_err(|(_, e)| e)?;
@@ -257,18 +258,19 @@ fn retire_sidecars(path: &Path) -> Result<()> {
 /// Fill an empty database with `doc`. The journal gets one commit row per
 /// timeline step, then undo rows for the steps currently undone, so replaying
 /// it rebuilds both stacks.
-fn write_document(conn: &Connection, doc: &Document, name: &str) -> Result<Vec<i64>> {
+fn write_document(conn: &Connection, doc: &Document, path: &Path) -> Result<Vec<i64>> {
     schema::create(conn)?;
     let now = now_ms();
     let now_s = now.to_string();
     set_meta(conn, "format_version", &FORMAT_VERSION.to_string())?;
     set_meta(conn, "created", &now_s)?;
-    set_meta(conn, "project_name", name)?;
+    set_meta(conn, "project_name", &project_name(path))?;
+    native_links::write_manifest(conn, doc, &native_links::manifest(doc, path)?)?;
     touch(conn)?;
 
     let mut insert = conn
         .prepare("INSERT INTO elements (id, ord, kind, name, data) VALUES (?1, ?2, ?3, ?4, ?5)")?;
-    for (ord, e) in doc.model().iter().enumerate() {
+    for (ord, e) in doc.model().local_elements().enumerate() {
         insert.execute(params![
             e.id.0.hyphenated().to_string(),
             ord as i64,
@@ -291,13 +293,13 @@ fn write_document(conn: &Connection, doc: &Document, name: &str) -> Result<Vec<i
 
 /// Rebuild the document from the `elements` table and the journal. Returns
 /// the journal row of each timeline step alongside, for [`Store`].
-pub(crate) fn read_document(conn: &Connection) -> Result<(Document, Vec<i64>)> {
+pub(crate) fn read_document(conn: &Connection, path: &Path) -> Result<(Document, Vec<i64>)> {
     let mut stmt = conn.prepare("SELECT data FROM elements ORDER BY ord")?;
     let elements = stmt
         .query_map([], |r| r.get::<_, String>(0))?
         .map(|data| from_json(&data?))
         .collect::<Result<Vec<_>>>()?;
-    let mut model = Model::from_elements(elements)
+    let mut model = native_links::materialize(conn, path, elements)
         .map_err(|e| StoreError::Corrupt(format!("elements: {e}")))?;
     model.set_ifc_data(read_ifc_data(conn)?);
 

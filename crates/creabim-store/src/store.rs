@@ -26,6 +26,7 @@ pub struct Store {
     cursor: usize,
     /// Newest journal row, to tell whether the top step may be amended in place.
     last_seq: i64,
+    link_manifest: String,
 }
 
 impl Store {
@@ -43,7 +44,7 @@ impl Store {
         let (doc, seqs) = {
             let mut conn = schema::open_existing(path)?;
             let tx = conn.transaction()?;
-            read_document(&tx)?
+            read_document(&tx, path)?
         };
         Ok((Self::attach(path, &doc, seqs)?, doc))
     }
@@ -63,6 +64,7 @@ impl Store {
             seqs,
             cursor: doc.undo_steps().len(),
             last_seq,
+            link_manifest: crate::native_links::manifest(doc, path)?,
         })
     }
 
@@ -83,7 +85,11 @@ impl Store {
     pub fn record(&mut self, doc: &Document) -> Result<()> {
         let new_steps: Vec<StepId> = timeline(doc).map(|s| s.id).collect();
         let new_cursor = doc.undo_steps().len();
-        if new_steps == self.steps && new_cursor == self.cursor {
+        let link_manifest = crate::native_links::manifest(doc, &self.path)?;
+        if new_steps == self.steps
+            && new_cursor == self.cursor
+            && link_manifest == self.link_manifest
+        {
             return Ok(());
         }
         let step_at = |i: usize| timeline(doc).nth(i).expect("index within timeline");
@@ -158,15 +164,25 @@ impl Store {
         }
 
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM elements", [], |r| r.get(0))?;
-        if count as usize != doc.model().len() {
+        let model = doc.model();
+        let local_count = if model.native_links().is_empty() {
+            model.len()
+        } else {
+            model.local_elements().count()
+        };
+        if count as usize != local_count {
             // only reachable if `doc` is not the document this store follows;
             // keep the file truthful by rewriting the elements wholesale
             debug_assert!(false, "store and document diverged");
             rewrite_elements(&tx, doc)?;
         }
+        if link_manifest != self.link_manifest {
+            crate::native_links::write_manifest(&tx, doc, &link_manifest)?;
+        }
         touch(&tx)?;
         tx.commit()?;
 
+        self.link_manifest = link_manifest;
         self.steps = new_steps;
         self.seqs = seqs;
         self.cursor = new_cursor;
@@ -230,7 +246,12 @@ fn delete(conn: &Connection, e: &Element) -> Result<()> {
 
 fn rewrite_elements(conn: &Connection, doc: &Document) -> Result<()> {
     conn.execute("DELETE FROM elements", [])?;
-    let ops: Vec<Op> = doc.model().iter().cloned().map(Op::Insert).collect();
+    let ops: Vec<Op> = doc
+        .model()
+        .local_elements()
+        .cloned()
+        .map(Op::Insert)
+        .collect();
     apply_ops(conn, &ops)
 }
 

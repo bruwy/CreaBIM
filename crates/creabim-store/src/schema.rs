@@ -6,6 +6,11 @@ use std::path::Path;
 
 /// The file format this build writes, stored in `PRAGMA user_version`.
 pub const FORMAT_VERSION: i32 = 1;
+/// Same tables, with a required manifest of independently authored sources.
+pub(crate) const LINKED_VERSION: i32 = 2;
+/// A coordinator with intentionally unloaded links must not be opened by a
+/// reader which would silently include their geometry in exported drawings.
+pub(crate) const LOAD_STATE_VERSION: i32 = 3;
 
 /// `PRAGMA application_id` of every `.creabim` file ("CRBI"), so a random
 /// SQLite database is recognised as "not a project" rather than misread.
@@ -78,16 +83,28 @@ pub(crate) fn open_existing(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-fn check_and_migrate(conn: &mut Connection) -> Result<()> {
+pub(crate) fn check_and_migrate(conn: &mut Connection) -> Result<()> {
     let app: i32 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
     if app != APPLICATION_ID {
         return Err(StoreError::NotAProject);
     }
     let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version > FORMAT_VERSION {
+    if matches!(version, LINKED_VERSION | LOAD_STATE_VERSION) {
+        let has_manifest: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key='native_project_links' AND value != '[]')",
+            [],
+            |row| row.get(0),
+        )?;
+        return if has_manifest {
+            Ok(())
+        } else {
+            Err(StoreError::Corrupt("missing project links manifest".into()))
+        };
+    }
+    if version > LOAD_STATE_VERSION {
         return Err(StoreError::NewerFormat {
             found: version,
-            supported: FORMAT_VERSION,
+            supported: LOAD_STATE_VERSION,
         });
     }
     if version < 1 {

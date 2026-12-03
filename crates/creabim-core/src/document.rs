@@ -81,7 +81,10 @@ impl Document {
         undo: Vec<Transaction>,
         redo: Vec<Transaction>,
     ) -> Result<Self, ModelError> {
-        let mut scratch = model.clone();
+        // The host's history predates the links. Validate it against its own
+        // elements; a projected wall must not prevent replaying an old level
+        // creation. Linked targets of local tags remain known by owner.
+        let mut scratch = model.history_scratch();
         for tx in undo.iter().rev() {
             tx.inverse().apply(&mut scratch)?;
         }
@@ -110,6 +113,16 @@ impl Document {
         &self.model
     }
 
+    /// Change only the projected sources, preserving the local edit journal.
+    pub fn set_linked_model(&mut self, model: Model) {
+        self.model = model;
+    }
+
+    /// Preserve the last good geometry but flag failed refreshes for drawing and export.
+    pub fn report_link_error(&mut self, id: ElementId, message: String) {
+        self.model.report_link_error(id, message);
+    }
+
     /// The undo stack, oldest first; the next step to undo is last.
     pub fn undo_steps(&self) -> &[Step] {
         &self.undo
@@ -124,6 +137,7 @@ impl Document {
         if tx.ops.is_empty() {
             return Ok(());
         }
+        self.check_native_links(&tx)?;
         let mut tx = tx;
         if let Some(w) = self.working {
             crate::phases::stamp(&self.model, &mut tx, w, self.working_option);
@@ -186,6 +200,92 @@ impl Document {
         Ok(())
     }
 
+    /// Source revisions are installed by the loader. User edits and their undo
+    /// history can change the coordinator's elements only.
+    fn check_native_links(&self, tx: &Transaction) -> Result<(), ModelError> {
+        if self.model.native_links().is_empty() {
+            return Ok(());
+        }
+        let mut moved_levels = Vec::new();
+        for op in &tx.ops {
+            use crate::{ElementKind, Op};
+            let element = match op {
+                Op::Insert(e) | Op::Remove(e) => e,
+                Op::Replace { after, .. } => after,
+            };
+            if self.model.native_link_of(element.id).is_some() {
+                return Err(ModelError::Held(
+                    element.id,
+                    "Edit this element in its linked project.".into(),
+                ));
+            }
+            if !matches!(op, Op::Remove(_)) {
+                let linked = |id| self.model.native_link_of(id).is_some();
+                let changes_source = match &element.kind {
+                    ElementKind::Opening(o) => linked(o.host),
+                    ElementKind::Cut(c) => linked(c.target),
+                    ElementKind::Join(j) => linked(j.a) || linked(j.b),
+                    _ => false,
+                };
+                if changes_source {
+                    return Err(ModelError::Held(
+                        element.id,
+                        "Make openings, cuts and joins in the project that owns the element."
+                            .into(),
+                    ));
+                }
+            }
+            match op {
+                Op::Remove(e) if matches!(e.kind, ElementKind::Level(_)) => moved_levels.push(e.id),
+                Op::Replace { before, after }
+                    if matches!(
+                        (&before.kind, &after.kind),
+                        (ElementKind::Level(a), ElementKind::Level(b)) if a.elevation != b.elevation || a.height != b.height
+                    ) =>
+                {
+                    moved_levels.push(before.id)
+                }
+                _ => {}
+            }
+        }
+        if !moved_levels.is_empty() {
+            for e in self
+                .model
+                .iter()
+                .filter(|e| self.model.native_link_of(e.id).is_some())
+            {
+                if let Some(id) = e
+                    .references()
+                    .into_iter()
+                    .find(|id| moved_levels.contains(id))
+                {
+                    return Err(ModelError::Held(
+                        id,
+                        "A linked project uses this level at its original elevation.".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply only automatic adjustments owned by the coordinator. A change
+    /// to a linked element must arrive from its source file.
+    fn apply_adjustments(&mut self, tx: &mut Transaction, mut extra: Transaction) {
+        if !self.model.native_links().is_empty() {
+            extra.ops.retain(|op| {
+                let e = match op {
+                    crate::Op::Insert(e) | crate::Op::Remove(e) => e,
+                    crate::Op::Replace { after, .. } => after,
+                };
+                self.model.native_link_of(e.id).is_none()
+            });
+        }
+        if !extra.ops.is_empty() && extra.apply(&mut self.model).is_ok() {
+            tx.ops.extend(extra.ops);
+        }
+    }
+
     /// Apply `tx`, then what keeps walls in place around it (location
     /// lines, heights tied to levels; see [`crate::walls`]), added to `tx`
     /// so it all undoes as one step.
@@ -195,40 +295,28 @@ impl Document {
         let levels = crate::walls::touches_walls(tx);
         if !kept.is_empty() || levels {
             let extra = crate::walls::settle(&self.model, &kept, levels);
-            if !extra.ops.is_empty() && extra.apply(&mut self.model).is_ok() {
-                tx.ops.extend(extra.ops);
-            }
+            self.apply_adjustments(tx, extra);
         }
         // instances mark what they now set for themselves (see crate::types)
         if crate::types::touches_instances(tx) {
             let extra = crate::types::settle(&self.model, tx);
-            if !extra.ops.is_empty() && extra.apply(&mut self.model).is_ok() {
-                tx.ops.extend(extra.ops);
-            }
+            self.apply_adjustments(tx, extra);
         }
         // what the geometry works out for the site (a road following the
         // ground), when the app has said how
         if let Some(settle) = SITE_SETTLE.get() {
             let extra = settle(&self.model, tx);
-            if !extra.ops.is_empty() && extra.apply(&mut self.model).is_ok() {
-                tx.ops.extend(extra.ops);
-            }
+            self.apply_adjustments(tx, extra);
         }
         // a stacked stair's copies follow the one edited
         let extra = crate::stairstack::settle(&self.model, tx);
-        if !extra.ops.is_empty() && extra.apply(&mut self.model).is_ok() {
-            tx.ops.extend(extra.ops);
-        }
+        self.apply_adjustments(tx, extra);
         // a stair's well follows its stair
         let extra = crate::stairwell::settle(&self.model, tx);
-        if !extra.ops.is_empty() && extra.apply(&mut self.model).is_ok() {
-            tx.ops.extend(extra.ops);
-        }
+        self.apply_adjustments(tx, extra);
         // held dimensions move the other end of what moved (the padlock)
         for round in crate::holds::settle(&self.model, tx) {
-            if round.apply(&mut self.model).is_ok() {
-                tx.ops.extend(round.ops);
-            }
+            self.apply_adjustments(tx, round);
         }
         Ok(())
     }
@@ -279,6 +367,7 @@ impl Document {
     /// label and both only replace elements: dragging a value in a field
     /// is then one undo step, even when it changes several elements.
     pub fn commit_merged(&mut self, tx: Transaction) -> Result<(), ModelError> {
+        self.check_native_links(&tx)?;
         // a change that alters existing work is a step of its own
         if let (true, Some(w)) = (self.alter_existing, self.working) {
             let mut probe = tx.clone();
@@ -341,13 +430,14 @@ impl Document {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(step) = self.undo.pop() else {
+        let Some(step) = self.undo.last() else {
             return false;
         };
-        step.tx
-            .inverse()
-            .apply(&mut self.model)
-            .expect("undoing a committed transaction cannot fail");
+        let tx = step.tx.inverse();
+        if self.check_native_links(&tx).is_err() || tx.apply(&mut self.model).is_err() {
+            return false;
+        }
+        let step = self.undo.pop().unwrap();
         self.redo.push(step);
         true
     }
@@ -360,23 +450,26 @@ impl Document {
     /// Take back the last edit for good, without offering it for redo: for
     /// a drag or a keyboard move that was cancelled.
     pub fn discard_last(&mut self) -> bool {
-        let Some(tx) = self.undo.pop() else {
+        let Some(tx) = self.undo.last() else {
             return false;
         };
-        tx.tx
-            .inverse()
-            .apply(&mut self.model)
-            .expect("undoing a committed transaction cannot fail");
+        let tx = tx.tx.inverse();
+        if self.check_native_links(&tx).is_err() || tx.apply(&mut self.model).is_err() {
+            return false;
+        }
+        self.undo.pop();
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(step) = self.redo.pop() else {
+        let Some(step) = self.redo.last() else {
             return false;
         };
-        step.tx
-            .apply(&mut self.model)
-            .expect("redoing an undone transaction cannot fail");
+        let tx = &step.tx;
+        if self.check_native_links(tx).is_err() || tx.apply(&mut self.model).is_err() {
+            return false;
+        }
+        let step = self.redo.pop().unwrap();
         self.undo.push(step);
         true
     }

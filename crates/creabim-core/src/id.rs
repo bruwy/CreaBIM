@@ -3,9 +3,16 @@ use std::fmt;
 use uuid::Uuid;
 
 /// Stable identity of an element. Survives save/load and maps 1:1 to an IFC GlobalId.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct ElementId(pub Uuid);
+
+impl<'de> Deserialize<'de> for ElementId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = Self(Uuid::deserialize(deserializer)?);
+        Ok(crate::native_links::map_read_id(id))
+    }
+}
 
 impl ElementId {
     /// The id of no element, for drawing items that belong to none.

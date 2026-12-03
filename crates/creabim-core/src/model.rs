@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Model {
     elements: IndexMap<ElementId, Element>,
+    #[serde(skip)]
+    native_links: Vec<crate::native_links::NativeLink>,
+    #[serde(skip)]
+    link_owners: std::collections::HashMap<ElementId, ElementId>,
     /// Bumped on every change so views know when to rebuild. Revisions
     /// are unique across every model in the process (a clone shares its
     /// original's until either changes), so caches can key on the
@@ -36,6 +40,37 @@ pub struct Model {
 }
 
 impl Model {
+    pub fn native_links(&self) -> &[crate::native_links::NativeLink] {
+        &self.native_links
+    }
+
+    /// Origin of a projected element, including an unavailable annotation anchor.
+    pub fn native_link_of(&self, id: ElementId) -> Option<ElementId> {
+        self.link_owners.get(&id).copied()
+    }
+
+    pub fn local_elements(&self) -> impl Iterator<Item = &Element> {
+        self.iter().filter(|e| self.native_link_of(e.id).is_none())
+    }
+
+    pub(crate) fn report_link_error(&mut self, id: ElementId, message: String) {
+        if let Some(link) = self.native_links.iter_mut().find(|link| link.id == id) {
+            link.error = Some(message);
+        }
+    }
+
+    pub(crate) fn history_scratch(&self) -> Self {
+        if self.native_links.is_empty() {
+            return self.clone();
+        }
+        Self {
+            elements: self.local_elements().map(|e| (e.id, e.clone())).collect(),
+            native_links: self.native_links.clone(),
+            link_owners: self.link_owners.clone(),
+            ..Self::default()
+        }
+    }
+
     /// The IFC data kept beside the elements (empty for most projects).
     pub fn ifc_data(&self) -> &crate::ifcdata::IfcData {
         &self.ifc
@@ -262,7 +297,7 @@ impl Model {
     fn check_refs(&self, e: &Element) -> Result<(), ModelError> {
         e.validate().map_err(|m| ModelError::Invalid(e.id, m))?;
         for r in e.references() {
-            if !self.elements.contains_key(&r) {
+            if !self.elements.contains_key(&r) && self.native_link_of(r).is_none() {
                 return Err(ModelError::DanglingReference {
                     element: e.id,
                     missing: r,
@@ -272,6 +307,7 @@ impl Model {
         if let ElementKind::Opening(o) = &e.kind {
             match self.get(o.host).map(|h| &h.kind) {
                 Some(ElementKind::Wall(_)) => {}
+                None if self.native_link_of(o.host).is_some() => {}
                 // a roof window: a window placed in plan on its roof
                 Some(ElementKind::Roof(_))
                     if o.kind == crate::OpeningKind::Window && o.roof_at.is_some() => {}
@@ -343,7 +379,20 @@ impl Model {
     /// exactly, which matters because an element may legitimately reference
     /// one inserted after it (a wall moved to a newer level).
     pub fn from_elements(elements: impl IntoIterator<Item = Element>) -> Result<Self, ModelError> {
-        let mut m = Model::new();
+        Self::from_linked_elements(elements, vec![], Default::default())
+    }
+
+    /// Rebuild local and projected elements together, then check their references.
+    pub fn from_linked_elements(
+        elements: impl IntoIterator<Item = Element>,
+        links: Vec<crate::native_links::NativeLink>,
+        owners: std::collections::HashMap<ElementId, ElementId>,
+    ) -> Result<Self, ModelError> {
+        let mut m = Self {
+            native_links: links,
+            link_owners: owners,
+            ..Self::default()
+        };
         for e in elements {
             if m.elements.contains_key(&e.id) {
                 return Err(ModelError::Duplicate(e.id));

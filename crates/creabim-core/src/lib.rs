@@ -43,6 +43,7 @@ pub mod members;
 pub mod model;
 pub mod modgen;
 pub mod modifiers;
+pub mod native_links;
 pub mod objects;
 pub mod offset;
 pub mod ops;

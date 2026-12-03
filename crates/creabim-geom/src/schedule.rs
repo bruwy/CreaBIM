@@ -185,6 +185,59 @@ pub fn schedule_by(model: &Model, category: ScheduleCategory, by_type: bool) -> 
     s
 }
 
+/// The key for an opening type in a coordinated schedule: its original type ID
+/// and a representative of this particular definition. Independent changes to
+/// a type or its material form a new group, even when the label is unchanged.
+fn linked_opening_types(
+    model: &Model,
+    used: impl Iterator<Item = ElementId>,
+) -> std::collections::HashMap<ElementId, (ElementId, ElementId)> {
+    use creabim_core::TypeParams;
+    use std::collections::{BTreeSet, HashMap};
+    let original = |id| {
+        model.native_link_of(id).map_or(id, |link| {
+            creabim_core::native_links::source_element_id(link, id)
+        })
+    };
+    let mut groups = HashMap::<_, Vec<(Element, Option<Element>, ElementId)>>::new();
+    let mut keys = HashMap::new();
+    for id in used.collect::<BTreeSet<_>>() {
+        let Some(mut definition) = model.get(id).cloned() else {
+            continue;
+        };
+        let ElementKind::ElementType(t) = &mut definition.kind else {
+            continue;
+        };
+        let (TypeParams::Door(opening) | TypeParams::Window(opening)) = &mut t.params else {
+            continue;
+        };
+        let material = opening
+            .material
+            .and_then(|m| model.get(m))
+            .cloned()
+            .map(|mut m| {
+                m.id = original(m.id);
+                m
+            });
+        opening.material = opening.material.map(original);
+        definition.id = original(id);
+        let authored = definition.id;
+        let variants = groups.entry(authored).or_default();
+        let representative = match variants
+            .iter()
+            .find(|(t, m, _)| t == &definition && m == &material)
+        {
+            Some((_, _, representative)) => *representative,
+            None => {
+                variants.push((definition, material, id));
+                id
+            }
+        };
+        keys.insert(id, (authored, representative));
+    }
+    keys
+}
+
 /// [`schedule_by`] without the totals by status.
 fn schedule_all(model: &Model, category: ScheduleCategory, by_type: bool) -> Schedule {
     if category == ScheduleCategory::Materials {
@@ -1018,16 +1071,29 @@ fn schedule_all(model: &Model, category: ScheduleCategory, by_type: bool) -> Sch
     }
     let mut rows: Vec<Row> = rows.into_iter().map(|(_, _, r)| r).collect();
     if by_type {
-        // typed groups in name order, untyped last, rows keeping their order
-        let key = |r: &Row| match type_of(r.id) {
-            Some((_, n)) => (0, n),
-            None => (1, String::new()),
+        // Keep like-named but different opening types contiguous as well.
+        let openings = matches!(
+            category,
+            ScheduleCategory::Doors | ScheduleCategory::Windows
+        );
+        let aliases = if openings && !model.native_links().is_empty() {
+            linked_opening_types(
+                model,
+                rows.iter()
+                    .filter_map(|r| model.get(r.id)?.of_type.as_ref().map(|t| t.id)),
+            )
+        } else {
+            Default::default()
         };
-        rows.sort_by_key(key);
-        let id_of = |r: &Row| type_of(r.id).map(|(id, _)| id);
+        let group_key = |id| aliases.get(&id).copied().unwrap_or((id, id));
+        rows.sort_by_cached_key(|r| match type_of(r.id) {
+            Some((id, name)) => (false, name, openings.then(|| group_key(id))),
+            None => (true, String::new(), None),
+        });
+        let id_of = |r: &Row| type_of(r.id).map(|(id, _)| group_key(id).1);
         let mut grouped = Vec::with_capacity(rows.len() * 2);
         for group in rows.chunk_by(|a, b| id_of(a) == id_of(b)) {
-            let t = type_of(group[0].id);
+            let t = type_of(group[0].id).map(|(id, name)| (group_key(id).1, name));
             let mut cells = vec![String::new(); columns.len()];
             cells[0] = match &t {
                 Some((_, name)) => format!("{name} ({})", group.len()),

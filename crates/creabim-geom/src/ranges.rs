@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 /// The level an element stands on, for drawing it in a range: a door or
 /// window takes its wall's.
-fn element_level(model: &Model, id: ElementId) -> Option<ElementId> {
+pub(crate) fn element_level(model: &Model, id: ElementId) -> Option<ElementId> {
     let e = model.get(id)?;
     match &e.kind {
         ElementKind::Opening(o) => model
@@ -151,7 +151,9 @@ fn coarse_curtains(
         let Some(g) = &w.curtain else {
             continue;
         };
-        if w.level != level || g.profile == MullionProfile::Box {
+        if (w.level != level && model.native_link_of(w.level).is_none())
+            || g.profile == MullionProfile::Box
+        {
             continue;
         }
         let drawn = |i: &crate::plan::PlanItem| {

@@ -1238,6 +1238,54 @@ pub fn plan_view_with(
     cut_height: f64,
     graphics: &creabim_core::PlanGraphics,
 ) -> PlanView {
+    let mut drawing = plan_level(model, level, cut_height, graphics);
+    if model.native_links().is_empty() || model.native_link_of(level).is_some() {
+        return drawing;
+    }
+    // A source can share the host's datum but have a different storey height.
+    // Keep its solids on their authored level and include its own plan cut.
+    let Some(host) = model.level(level) else {
+        return drawing;
+    };
+    let (local, linked): (Vec<_>, Vec<_>) = model
+        .levels()
+        .filter(|(_, floor)| (floor.elevation - host.elevation).abs() < 1e-7)
+        .map(|(e, _)| e)
+        .partition(|e| model.native_link_of(e.id).is_none());
+    let mut added = false;
+    for floor in linked {
+        let link = model.native_link_of(floor.id).expect("projected level");
+        let source_id = creabim_core::native_links::source_element_id(link, floor.id);
+        if creabim_core::native_links::matching_level(
+            &local,
+            source_id,
+            &floor.name,
+            host.elevation,
+        ) != Some(level)
+        {
+            continue;
+        }
+        let source = plan_level(model, floor.id, cut_height, graphics);
+        drawing.items.extend(
+            source
+                .items
+                .into_iter()
+                .filter(|item| crate::ranges::element_level(model, item.id()) == Some(floor.id)),
+        );
+        added = true;
+    }
+    if added {
+        relayer(model, &mut drawing.items);
+    }
+    drawing
+}
+
+fn plan_level(
+    model: &Model,
+    level: ElementId,
+    cut_height: f64,
+    graphics: &creabim_core::PlanGraphics,
+) -> PlanView {
     let mut items = Vec::new();
     // tinted footprints, drawn under everything else
     let mut shades: Vec<PlanItem> = Vec::new();

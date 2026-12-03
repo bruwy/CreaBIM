@@ -6,7 +6,7 @@
 use creabim_core::{sample::sample_house, starter::starter_house, Document, Model};
 use creabim_geom::sheet::{sheet_svg, sheets, sheets_pdf, SheetInfo};
 use creabim_ifc::{export_ifc4, export_ifcx, import_ifc, import_ifcx, ExportOptions, ImportResult};
-use std::process::ExitCode;
+use std::{path::Path, process::ExitCode};
 
 const USAGE: &str = "\
 usage: (<model> is a .creabim project or a legacy .creabim.json file)
@@ -83,8 +83,9 @@ usage: (<model> is a .creabim project or a legacy .creabim.json file)
                                        (a name over an area) into rooms
   creabim glb <model> <out.glb>        export glTF for Blender, with element ids
   creabim fcstd <model> <out.FCStd>    export a FreeCAD document
-  creabim link <model> <file.blend|file.FCStd> <out-model>
-                                       bring in (or reload) a linked file's objects";
+  creabim link <model> <file.creabim|file.blend|file.FCStd> <out-model>
+                                       link a project at its original coordinates,
+                                       or bring in a Blender or FreeCAD file";
 
 mod ifccheck;
 mod templateset;
@@ -219,6 +220,9 @@ fn main() -> ExitCode {
                 .map_err(|e| e.to_string())
                 .and_then(|b| std::fs::write(out, b).map_err(|e| e.to_string()))
         }),
+        ["link", input, linked, out] if is_native_project(linked) => {
+            link_project(input, linked, out)
+        }
         ["link", input, linked, out] => load(input).and_then(|m| {
             let file = std::fs::canonicalize(linked)
                 .map_err(|e| format!("{linked}: {e}"))?
@@ -615,15 +619,53 @@ fn build_spec(spec: &str, out: Option<&str>) -> Result<(), String> {
     }
 }
 
+fn is_native_project(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("creabim"))
+}
+
+fn link_project(input: &str, linked: &str, out: &str) -> Result<(), String> {
+    use creabim_store::native_links;
+
+    if !(is_native_project(input) && is_native_project(out)) {
+        return Err("A native project link needs a .creabim host and output.".into());
+    }
+    let host = Path::new(input)
+        .canonicalize()
+        .map_err(|e| format!("{input}: {e}"))?;
+    let source = Path::new(linked)
+        .canonicalize()
+        .map_err(|e| format!("{linked}: {e}"))?;
+    let mut doc = creabim_store::open(&host).map_err(|e| format!("{input}: {e}"))?;
+    let existing = native_links::links(&doc)
+        .iter()
+        .find(|link| link.resolved == source)
+        .map(|link| link.id);
+    if let Some(id) = existing {
+        native_links::reload(&mut doc, &host, id)?;
+    } else {
+        native_links::attach(&mut doc, &host, &source)?;
+    }
+    creabim_store::save(out, &doc).map_err(|e| format!("{out}: {e}"))
+}
+
 fn is_json(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".json")
 }
 
 /// Read a project in either format; the history is not needed here.
 fn load(path: &str) -> Result<Model, String> {
-    creabim_store::load(path)
-        .map(|doc| doc.into_parts().0)
-        .map_err(|e| format!("{path}: {e}"))
+    let doc = creabim_store::load(path).map_err(|e| format!("{path}: {e}"))?;
+    for link in creabim_store::native_links::links(&doc) {
+        if let Some(error) = &link.error {
+            return Err(format!(
+                "{path}: linked project {} is unavailable: {error}",
+                link.path.display()
+            ));
+        }
+    }
+    Ok(doc.into_parts().0)
 }
 
 /// A project file's name without its ending (`.creabim`, `.creabim.json`

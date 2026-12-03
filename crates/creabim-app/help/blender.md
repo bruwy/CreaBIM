@@ -13,7 +13,7 @@ To have objects come in as real BIM elements:
 - or give an object a `creabim_kind` property, or an `ifc_class` property such as `IfcColumn`;
 - or, in CreaBIM, select the object and use *Assign as* in its *Data (IFC)* tab in *Properties* (for example *Slab*). It gets slab handles, a thickness and a material, and stays linked.
 
-With *File › Reload linked files when saved* ticked, saving in Blender updates CreaBIM within a second. Walls stay walls and slabs stay slabs.
+With *File › Reload Blender and FreeCAD links when saved* ticked, saving in Blender updates CreaBIM within a second. Walls stay walls and slabs stay slabs.
 
 ## To Blender: glTF
 

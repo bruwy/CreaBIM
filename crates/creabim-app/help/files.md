@@ -25,7 +25,9 @@ When something goes wrong, *Help › Report a problem…* (or the button in the 
 
 ## Linked files
 
-*File › Import and link…* brings in the objects of a Blender (`.blend`) or FreeCAD (`.FCStd`) file. They stay linked: with *Reload linked files when saved* ticked, saving the file in Blender or FreeCAD updates them here within a second. *Reload a linked file* does it by hand. See [Blender](blender) and [FreeCAD](freecad).
+*File › Link CreaBIM project…* adds a native project to the current file. Save the central project when prompted. The linked model uses its original coordinates and appears in views, sections, sheets and exports. Edit its elements in the source project, then use *File › Linked CreaBIM projects › [project] › Reload*. Opening the central project reads each loaded source again. *Unload* takes that building out of all views, sheets and exports. Its link and drawing references stay in the central project. *Load* reads the source again at the same coordinates. Save the central project to keep the chosen state for the next session. Use *Locate source file…* if a source moved, or *Remove link* to take it out of the central project. Keeping the sources beside the central file lets the group move together.
+
+*File › Import and link…* brings in the objects of a Blender (`.blend`) or FreeCAD (`.FCStd`) file. They stay linked: with *Reload Blender and FreeCAD links when saved* ticked, saving the file in Blender or FreeCAD updates them here within a second. *Reload a linked file* does it by hand. See [Blender](blender) and [FreeCAD](freecad).
 
 ## Exchange formats
 

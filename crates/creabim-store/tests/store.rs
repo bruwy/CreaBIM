@@ -255,7 +255,7 @@ fn a_file_from_a_newer_version_is_refused_clearly() {
             err,
             StoreError::NewerFormat {
                 found: 99,
-                supported: 1
+                supported: 3
             }
         ),
         "{err:?}"

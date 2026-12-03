@@ -821,7 +821,16 @@ impl PlanState {
         self.snaps.clear();
     }
 
-    /// Drop any half-finished tool input.
+    /// Discard pick geometry and snaps when the loaded model changes.
+    pub fn clear_pick_cache(&mut self) {
+        self.hover = None;
+        self.pick_jobs.clear();
+        self.pick_scenes.clear();
+        self.snaps.clear();
+        self.axo_snaps.clear();
+    }
+
+    /// Cancel any half-finished tool input.
     pub fn cancel(&mut self) {
         self.pending = None;
         self.stretch_box = false;

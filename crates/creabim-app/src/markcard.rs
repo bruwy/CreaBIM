@@ -262,6 +262,9 @@ impl CreaBimApp {
     /// Open an export's card: its choices first when it has some, else
     /// straight to where it goes.
     pub(super) fn open_export_card(&mut self, what: &str) {
+        if !self.native_export_ready() {
+            return;
+        }
         let mut card = MarkCard::new(CardKind::Export(what.to_string()), Phase::Choose);
         if what == SHEETS_FMT {
             card.scope = self.sheets_export.scope;

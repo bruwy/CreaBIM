@@ -1285,6 +1285,9 @@ pub fn panel_hint(kind: &ElementKind) -> &'static str {
 
 /// Open `id` in Edit mode, if it has grips; what the status bar says.
 pub fn enter(model: &Model, id: ElementId, edit: &mut Option<ElementId>) -> String {
+    if model.native_link_of(id).is_some() {
+        return "Edit this element in its linked project.".into();
+    }
     match model.get(id) {
         Some(e) if editable(model, id) => {
             *edit = Some(id);

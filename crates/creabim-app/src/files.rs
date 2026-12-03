@@ -27,6 +27,13 @@ pub fn is_linkable(path: &str) -> bool {
     LINKABLE.contains(&ext(path).as_str())
 }
 
+pub fn pick_native_link(title: &str) -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter("CreaBIM project", &["creabim"])
+        .pick_file()
+}
+
 /// The objects in a linked file.
 pub fn read_incoming(path: &str) -> Result<Vec<Incoming>, String> {
     match ext(path).as_str() {
@@ -39,7 +46,7 @@ pub fn read_incoming(path: &str) -> Result<Vec<Incoming>, String> {
 /// The linked files the model mirrors.
 pub fn linked_files(model: &Model) -> Vec<String> {
     let mut files: Vec<String> = model
-        .iter()
+        .local_elements()
         .filter_map(|e| e.source.as_ref().map(|s| s.file.clone()))
         .filter(|f| is_linkable(f))
         .collect();

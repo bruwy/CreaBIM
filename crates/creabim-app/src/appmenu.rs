@@ -35,6 +35,7 @@ pub(super) struct SaveAsDialog {
 
 enum SaveAsAfter {
     Save,
+    Link(std::path::PathBuf),
     ClassicClose,
     WebClose {
         since: std::time::Instant,
@@ -109,6 +110,17 @@ impl CreaBimApp {
         self.request_save_as(SaveAsAfter::Save);
     }
 
+    pub(super) fn link_native_project(&mut self, source: std::path::PathBuf) {
+        if self.never_saved()
+            || !self.path.to_ascii_lowercase().ends_with(".creabim")
+            || self.saved_revision.is_none()
+        {
+            self.request_save_as(SaveAsAfter::Link(source));
+        } else {
+            self.attach_native_link(&source);
+        }
+    }
+
     fn request_save_as(&mut self, after: SaveAsAfter) {
         self.save_as_dialog.get_or_insert(SaveAsDialog {
             after,
@@ -140,6 +152,15 @@ impl CreaBimApp {
             std::task::Poll::Ready(picked) => picked,
         };
         let result = picked.map(|file| {
+            if let SaveAsAfter::Link(source) = &dialog.after {
+                if std::fs::canonicalize(file.path()).is_ok_and(|path| {
+                    std::fs::canonicalize(source).is_ok_and(|source| source == path)
+                }) {
+                    return Err(
+                        "Choose a different file for the central project and the source.".into(),
+                    );
+                }
+            }
             let was = std::mem::replace(&mut self.path, file.path().display().to_string());
             let result = self.save_file();
             if result.is_err() {
@@ -153,6 +174,11 @@ impl CreaBimApp {
                     self.report(result, format!("Saved {}", self.path));
                 }
             }
+            SaveAsAfter::Link(source) => match result {
+                Some(Ok(())) => self.attach_native_link(&source),
+                Some(Err(error)) => self.status = error,
+                None => {}
+            },
             SaveAsAfter::ClassicClose => {
                 if let Some(result) = result {
                     let saved = result.is_ok();

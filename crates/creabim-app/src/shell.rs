@@ -1156,10 +1156,11 @@ impl CreaBimApp {
                 .hint("Title blocks for sheets: change the built-in one, or import one from DXF, SVG or another project"),
             Item::Separator,
             Item::Header("Linked files".into()),
+            Item::new("native.attach", "Link CreaBIM project…").icon("link"),
             Item::new("link", "Import and link…")
                 .icon("link")
                 .hint("Bring in the objects of a .blend or .FCStd file. Saving it in Blender or FreeCAD updates them here."),
-            Item::new("live", "Reload linked files when saved").checked(self.live_reload),
+            Item::new("live", "Reload Blender and FreeCAD links when saved").checked(self.live_reload),
         ]);
         if self.import_report.is_some() {
             items.push(
@@ -1167,6 +1168,36 @@ impl CreaBimApp {
                     .icon("file-text")
                     .hint("What the last IFC import brought in as native elements and as meshes, and why, element by element. It can be copied."),
             );
+        }
+        let native = creabim_store::native_links::links(&self.doc);
+        if !native.is_empty() {
+            let entries = native
+                .iter()
+                .map(|link| {
+                    let mut title = self.native_link_label(link);
+                    if !link.loaded {
+                        title.push_str(" (unloaded)");
+                    } else if link.error.is_some() {
+                        title.push_str(" (unavailable)");
+                    }
+                    let (key, label) = if link.loaded {
+                        ("native.unload", "Unload")
+                    } else {
+                        ("native.load", "Load")
+                    };
+                    let id = link.id.0;
+                    Item::sub(
+                        title,
+                        vec![
+                            Item::new(format!("{key}:{id}"), label),
+                            Item::new(format!("native.reload:{id}"), "Reload").enabled(link.loaded),
+                            Item::new(format!("native.relocate:{id}"), "Locate source file…"),
+                            Item::new(format!("native.remove:{id}"), "Remove link"),
+                        ],
+                    )
+                })
+                .collect();
+            items.push(Item::sub("Linked CreaBIM projects", entries).icon("link"));
         }
         let linked = crate::files::linked_files(self.doc.model());
         if !linked.is_empty() {
@@ -2266,6 +2297,17 @@ impl CreaBimApp {
                     self.link_file(&path);
                 }
             }
+            "native.attach" => {
+                if let Some(source) = crate::files::pick_native_link("Link CreaBIM project") {
+                    self.link_native_project(source);
+                }
+            }
+            "native.load" | "native.unload" | "native.reload" | "native.relocate" | "native.remove" => {
+                if let Some(id) = creabim_store::native_links::links(&self.doc).iter()
+                    .find(|l| l.id.0.to_string() == arg).map(|l| l.id) {
+                    self.manage_native_link(head, id);
+                }
+            }
             "live" => self.live_reload = !self.live_reload,
             "import.report" => {
                 // the last import's card again, where the app has its pages
@@ -2795,6 +2837,9 @@ impl CreaBimApp {
     }
 
     fn export_inner(&mut self, what: &str) {
+        if !self.native_export_ready() {
+            return;
+        }
         if self.mark_cards() && matches!(what, "export.glb" | "export.fcstd" | "export.ifcx") {
             self.open_export_card(what);
             return;

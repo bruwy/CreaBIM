@@ -352,6 +352,7 @@ pub struct CreaBimApp {
     /// The model's revision when it was last opened or saved: anything
     /// else is unsaved (A7-8).
     saved_revision: Option<u64>,
+    saved_links: Vec<(ElementId, std::path::PathBuf, bool)>,
     /// The undo history when it was last opened or saved: how many steps
     /// and the last one's id, to count the changes since (Save the changes).
     saved_mark: (usize, Option<creabim_core::document::StepId>),
@@ -788,6 +789,7 @@ impl CreaBimApp {
             extrude_distance: 1.0,
             path: "project.creabim".into(),
             saved_revision: None,
+            saved_links: Vec::new(),
             saved_mark: (0, None),
             title: String::new(),
             logged: (String::new(), None),
@@ -860,12 +862,16 @@ impl CreaBimApp {
     }
 
     fn load_model(&mut self, model: Model) {
+        self.show_document(Document::from_model(with_plan_views(model)));
+    }
+
+    fn show_document(&mut self, doc: Document) {
         if self.save_as_dialog.take().is_some() && self.close_ask {
             self.close_ask = false;
             self.close_state = Default::default();
             self.hide_close_dialog();
         }
-        self.doc = Document::from_model(with_plan_views(model));
+        self.doc = doc;
         // a new model is unsaved until it is written or was opened from a
         // file (opening marks it saved after this): the last file's saved
         // mark, an empty history, would match the new one's
@@ -968,36 +974,43 @@ impl CreaBimApp {
         }
         match creabim_store::load(path) {
             Ok(mut doc) => {
-                // pads, pits, spot heights and contours an earlier file
-                // kept inside a terrain become elements of their own: one
-                // step, which undoes
-                let pads = match creabim_core::site::earlier_pads(doc.model()) {
-                    Some(tx) => {
+                let (pads, wells, ceilings) = if !doc.model().native_links().is_empty() {
+                    let _ = doc.commit(missing_plan_views(doc.model()));
+                    self.show_document(doc);
+                    (None, None, None)
+                } else {
+                    // pads, pits, spot heights and contours an earlier file
+                    // kept inside a terrain become elements of their own: one
+                    // step, which undoes
+                    let pads = match creabim_core::site::earlier_pads(doc.model()) {
+                        Some(tx) => {
+                            let n = tx.ops.len();
+                            doc.commit(tx).is_ok().then_some(n)
+                        }
+                        None => None,
+                    };
+                    // wells an earlier version cut round a spiral, a curve or
+                    // winders with an outline that crossed itself: cut again,
+                    // one step, which undoes (MU102)
+                    let wells = creabim_core::stairwell::mend_wells(doc.model()).and_then(|tx| {
                         let n = tx.ops.len();
                         doc.commit(tx).is_ok().then_some(n)
+                    });
+                    // ceiling heights an earlier version wrote as plain text
+                    // become tags in the ceiling plans: one step, which undoes
+                    // (MU142)
+                    let ceilings = creabim_core::room::tag_ceilings(doc.model()).and_then(|tx| {
+                        let n = tx.ops.len();
+                        doc.commit(tx).is_ok().then_some(n)
+                    });
+                    let model = doc.model().clone();
+                    self.load_model(model.clone());
+                    // keep the saved undo history when no views had to be added
+                    if self.doc.model() == &model {
+                        self.doc = doc;
                     }
-                    None => None,
+                    (pads, wells, ceilings)
                 };
-                // wells an earlier version cut round a spiral, a curve or
-                // winders with an outline that crossed itself: cut again,
-                // one step, which undoes (MU102)
-                let wells = creabim_core::stairwell::mend_wells(doc.model()).and_then(|tx| {
-                    let n = tx.ops.len();
-                    doc.commit(tx).is_ok().then_some(n)
-                });
-                // ceiling heights an earlier version wrote as plain text
-                // become tags in the ceiling plans: one step, which undoes
-                // (MU142)
-                let ceilings = creabim_core::room::tag_ceilings(doc.model()).and_then(|tx| {
-                    let n = tx.ops.len();
-                    doc.commit(tx).is_ok().then_some(n)
-                });
-                let model = doc.model().clone();
-                self.load_model(model.clone());
-                // keep the saved undo history when no views had to be added
-                if self.doc.model() == &model {
-                    self.doc = doc;
-                }
                 self.watch = Default::default();
                 self.recent.add(path);
                 self.path = path.to_string();
@@ -1027,6 +1040,9 @@ impl CreaBimApp {
                         if stacked == 1 { "" } else { "s" }
                     );
                 }
+                if let Some(message) = self.unavailable_native_links() {
+                    self.status = message;
+                }
             }
             Err(e) => self.status = format!("Couldn't open {path}: {e}"),
         }
@@ -1044,7 +1060,16 @@ impl CreaBimApp {
         let Some(saved) = self.saved_revision else {
             return true;
         };
-        saved != self.doc.model().revision() && self.saved_mark != self.history_mark()
+        let links = creabim_store::native_links::links(&self.doc);
+        self.saved_links.len() != links.len()
+            || self
+                .saved_links
+                .iter()
+                .zip(links)
+                .any(|((id, path, loaded), l)| {
+                    *id != l.id || *path != l.resolved || *loaded != l.loaded
+                })
+            || (saved != self.doc.model().revision() && self.saved_mark != self.history_mark())
     }
 
     /// Where the undo history stands: how many steps, and the last one.
@@ -1057,6 +1082,10 @@ impl CreaBimApp {
     fn mark_saved(&mut self) {
         self.saved_revision = Some(self.doc.model().revision());
         self.saved_mark = self.history_mark();
+        self.saved_links = creabim_store::native_links::links(&self.doc)
+            .iter()
+            .map(|l| (l.id, l.resolved.clone(), l.loaded))
+            .collect();
     }
 
     /// How many undo steps were made since it was last opened or saved
@@ -1112,6 +1141,10 @@ impl CreaBimApp {
 
     /// Bring a file's objects in as linked elements.
     fn link_file(&mut self, path: &str) {
+        if path.to_ascii_lowercase().ends_with(".creabim") {
+            self.link_native_project(path.into());
+            return;
+        }
         let full = std::fs::canonicalize(path)
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| path.to_string());
@@ -1137,6 +1170,116 @@ impl CreaBimApp {
             }
             Err(e) => self.status = format!("Couldn't read {path}: {e}"),
         }
+    }
+
+    fn attach_native_link(&mut self, source: &std::path::Path) {
+        let result = creabim_store::native_links::attach(&mut self.doc, self.path.as_ref(), source);
+        match result {
+            Ok(_) => {
+                self.frame_all();
+                self.status = format!("Linked {}.", source.display());
+            }
+            Err(err) => self.status = format!("Could not link {}: {err}", source.display()),
+        }
+    }
+
+    // Menus are recomputed during repaint. Display an unambiguous path after
+    // Save As without stat-ing the filesystem on every frame.
+    fn native_link_label(&self, link: &creabim_store::native_links::NativeLink) -> String {
+        std::path::Path::new(&self.path)
+            .parent()
+            .and_then(|base| link.resolved.strip_prefix(base).ok())
+            .unwrap_or(&link.resolved)
+            .display()
+            .to_string()
+    }
+
+    fn manage_native_link(&mut self, action: &str, id: ElementId) {
+        use creabim_store::native_links;
+        let Some(link) = native_links::links(&self.doc).iter().find(|l| l.id == id) else {
+            return;
+        };
+        let name = self.native_link_label(link);
+        let changes_geometry = link.loaded || action == "native.load";
+        let host = std::path::Path::new(&self.path);
+        let (result, changed) = match action {
+            "native.load" | "native.unload" => {
+                let load = action == "native.load";
+                if link.loaded == load {
+                    return;
+                }
+                (
+                    native_links::set_loaded(&mut self.doc, host, id, load),
+                    if load { "Loaded" } else { "Unloaded" },
+                )
+            }
+            "native.reload" if link.loaded => {
+                (native_links::reload(&mut self.doc, host, id), "Reloaded")
+            }
+            "native.relocate" => {
+                let Some(source) = crate::files::pick_native_link("Locate linked CreaBIM project")
+                else {
+                    return;
+                };
+                (
+                    native_links::relocate(&mut self.doc, host, id, &source),
+                    "Relocated",
+                )
+            }
+            "native.remove" => (native_links::remove(&mut self.doc, id), "Removed"),
+            _ => return,
+        };
+        match result {
+            Ok(()) => {
+                if changes_geometry {
+                    self.refresh_linked_views();
+                }
+                self.status = format!("{changed} link {name}.");
+            }
+            Err(err) => self.status = format!("{name}: {err}"),
+        }
+    }
+
+    /// A previous scene is a useful preview during edits, but after turning a
+    /// link off it would still draw and pick the building the user just hid.
+    fn refresh_linked_views(&mut self) {
+        self.drop_stale_selection();
+        self.face = None;
+        self.plan.clear_pick_cache();
+        self.builds.reset();
+        self.drawings.clear();
+        self.sheets.clear();
+        self.phased_drawings.clear();
+        self.xray_drawings.clear();
+        self.geometry_key = None;
+        self.selection_key = None;
+        self.live_base = None;
+        self.scene.clear();
+        self.snaps_3d = None;
+        self.snaps_touch = None;
+        self.builds.repaint();
+    }
+
+    fn unavailable_native_links(&self) -> Option<String> {
+        let missing: Vec<_> = creabim_store::native_links::links(&self.doc)
+            .iter()
+            .filter(|l| l.loaded)
+            .filter_map(|l| {
+                l.error
+                    .as_deref()
+                    .or_else(|| (!l.resolved.is_file()).then_some("source file not found"))
+                    .map(|err| format!("{} ({err})", self.native_link_label(l)))
+            })
+            .collect();
+        (!missing.is_empty()).then(|| format!("Linked projects unavailable: {}. Use File › Linked CreaBIM projects to locate or reload them.", missing.join(", ")))
+    }
+
+    pub(super) fn native_export_ready(&mut self) -> bool {
+        if let Some(message) = self.unavailable_native_links() {
+            self.status = message;
+            return false;
+        }
+        true
     }
 
     /// Read a linked file again and update the elements it made.
@@ -3013,6 +3156,13 @@ impl CreaBimApp {
         let Some(&last) = ids.last() else {
             return;
         };
+        if ids
+            .iter()
+            .any(|id| self.doc.model().native_link_of(*id).is_some())
+        {
+            self.status = "Edit or delete linked elements in their source project.".into();
+            return;
+        }
         // a level asks first what happens to what is on it
         if let Some(level) = ids.iter().find(|id| self.doc.model().level(**id).is_some()) {
             self.ask_delete_level(*level);
@@ -10213,6 +10363,9 @@ impl CreaBimApp {
 
     /// Write sheets as PDF: this one (`this_only`), else as the dialog says.
     pub(super) fn export_sheets_now(&mut self, this_only: bool) {
+        if !self.native_export_ready() {
+            return;
+        }
         // with its card, written off the window's thread
         if self.mark_cards() {
             self.open_export_card("export.pdf");
@@ -16412,6 +16565,19 @@ impl eframe::App for CreaBimApp {
                     // fields and Delete ran off the panel (MU24)
                     ui.set_max_width(w - 16.0);
                     ui.add_space(4.0);
+                    if let Some(link) = self
+                        .selection
+                        .active
+                        .and_then(|id| self.doc.model().native_link_of(id))
+                        .and_then(|id| {
+                            creabim_store::native_links::links(&self.doc)
+                                .iter()
+                                .find(|l| l.id == id)
+                        })
+                    {
+                        ui.label(format!("Linked project · {}", self.native_link_label(link)));
+                        ui.disable();
+                    }
                     let _p = Perf::new("properties: header");
                     self.properties_header(ui);
                     drop(_p);
@@ -17021,6 +17187,17 @@ fn with_plan_views(model: Model) -> Model {
         }
         None => model,
     };
+    let tx = missing_plan_views(&model);
+    if tx.ops.is_empty() {
+        return model;
+    }
+    let mut doc = Document::from_model(model);
+    // a failed insert leaves the model as it was, which still opens
+    let _ = doc.commit(tx);
+    doc.model().clone()
+}
+
+fn missing_plan_views(model: &Model) -> Transaction {
     let planned: Vec<ElementId> = model
         .iter()
         .filter_map(|e| match &e.kind {
@@ -17032,23 +17209,15 @@ fn with_plan_views(model: Model) -> Model {
         })
         .collect();
     let mut tx = Transaction::new("Add plan views");
-    let mut any = false;
     for (e, _) in model.levels() {
-        if !planned.contains(&e.id) {
+        if model.native_link_of(e.id).is_none() && !planned.contains(&e.id) {
             tx = tx.insert(Element::new(
                 format!("{} plan", e.name),
                 ElementKind::View(View::plan(e.id)),
             ));
-            any = true;
         }
     }
-    if !any {
-        return model;
-    }
-    let mut doc = Document::from_model(model);
-    // a failed insert leaves the model as it was, which still opens
-    let _ = doc.commit(tx);
-    doc.model().clone()
+    tx
 }
 
 /// A file's name without its folders.
@@ -18959,6 +19128,147 @@ mod prop_tab_tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn native_link_file_menu_reloads_and_removes_the_saved_source() {
+        let dir = std::env::temp_dir().join(format!("creabim-link-menu-{}", ElementId::new().0));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = dir.join("central.creabim");
+        let source = dir.join("source.creabim");
+        let mut app = test_app();
+        app.recent = Default::default();
+        app.path = host.display().to_string();
+        let host_id = app
+            .doc
+            .model()
+            .iter()
+            .find(|e| matches!(e.kind, ElementKind::Wall(_)))
+            .unwrap()
+            .id;
+        app.doc
+            .edit(host_id, "Rename central wall", |e| {
+                e.name = "Local wall".into()
+            })
+            .unwrap();
+        creabim_store::save(&host, &app.doc).unwrap();
+        app.mark_saved();
+        let mut source_doc = Document::from_model(sample_house());
+        let source_id = source_doc
+            .model()
+            .iter()
+            .find(|e| matches!(e.kind, ElementKind::Wall(_)))
+            .unwrap()
+            .id;
+        source_doc
+            .edit(source_id, "Name", |e| e.name = "Source wall".into())
+            .unwrap();
+        creabim_store::save(&source, &source_doc).unwrap();
+
+        app.link_file(source.to_str().unwrap());
+        assert!(app.unsaved());
+        let id = app.doc.model().native_links()[0].id;
+        let menu = menu_ids(&app.menu_items("menu:File"));
+        assert!(menu.iter().any(|a| a == "native.attach"));
+        for action in ["unload", "reload", "relocate", "remove"] {
+            assert!(menu.contains(&format!("native.{action}:{}", id.0)));
+        }
+        creabim_store::save(&host, &app.doc).unwrap();
+        app.mark_saved();
+
+        let external = app
+            .doc
+            .model()
+            .iter()
+            .find(|e| e.name == "Source wall")
+            .unwrap()
+            .clone();
+        let local = app
+            .doc
+            .model()
+            .local_elements()
+            .find(|e| matches!(e.kind, ElementKind::Wall(_)))
+            .unwrap()
+            .clone();
+        let rename = |e: &Element| {
+            let mut copy = e.clone();
+            copy.name = "Attempted".into();
+            copy
+        };
+        let mixed = Transaction::new("Rename both")
+            .replace(local.clone(), rename(&local))
+            .replace(external.clone(), rename(&external));
+        assert!(app.doc.commit(mixed.clone()).is_err());
+        assert!(app.doc.commit_merged(mixed).is_err());
+        assert_eq!(app.doc.model().get(local.id).unwrap().name, local.name);
+        assert_eq!(
+            app.doc.model().get(external.id).unwrap().name,
+            "Source wall"
+        );
+        assert!(!app.unsaved());
+
+        source_doc
+            .edit(source_id, "Name", |e| e.name = "Updated at source".into())
+            .unwrap();
+        creabim_store::save(&source, &source_doc).unwrap();
+        let ctx = egui::Context::default();
+        app.run_action(&ctx, &format!("native.reload:{}", id.0));
+        assert_eq!(
+            app.doc.model().get(external.id).unwrap().name,
+            "Updated at source"
+        );
+        assert!(!app.unsaved());
+        let moved = dir.join("moved.creabim");
+        std::fs::rename(&source, &moved).unwrap();
+        assert!(!app.native_export_ready());
+        assert!(app.status.contains("source.creabim"));
+        app.open_path(host.to_str().unwrap());
+        assert!(app.status.contains("source.creabim"));
+        assert_eq!(app.doc.undo_label(), Some("Rename central wall"));
+        std::fs::rename(&moved, &source).unwrap();
+        app.run_action(&ctx, &format!("native.reload:{}", id.0));
+        assert!(app.native_export_ready());
+        assert_eq!(
+            app.doc.model().get(external.id).unwrap().name,
+            "Updated at source"
+        );
+        // Unload preserves the file relationship, the drawing coordinates
+        // and the coordinator's edit history. Only its objects go away.
+        app.selection.only(external.id);
+        let view_distance = app.camera.distance;
+        app.run_action(&ctx, &format!("native.unload:{}", id.0));
+        assert!(!app.doc.model().native_links()[0].loaded);
+        assert!(app.selection.is_empty());
+        assert_eq!(app.camera.distance, view_distance);
+        assert!(app.doc.model().get(external.id).is_none());
+        assert!(app.unsaved());
+        assert!(menu_ids(&app.menu_items("menu:File")).contains(&format!("native.load:{}", id.0)));
+        let undo = app.doc.undo_label().map(str::to_owned);
+        creabim_store::save(&host, &app.doc).unwrap();
+        app.mark_saved();
+        std::fs::rename(&source, &moved).unwrap();
+        app.open_path(host.to_str().unwrap());
+        assert!(app.native_export_ready());
+        assert!(app.doc.model().get(external.id).is_none());
+        app.run_action(&ctx, &format!("native.load:{}", id.0));
+        assert!(!app.doc.model().native_links()[0].loaded);
+        assert!(!app.unsaved());
+        assert!(app.native_export_ready());
+        std::fs::rename(&moved, &source).unwrap();
+        app.run_action(&ctx, &format!("native.load:{}", id.0));
+        assert_eq!(
+            app.doc.model().get(external.id).unwrap().name,
+            "Updated at source"
+        );
+        assert_eq!(app.doc.undo_label(), undo.as_deref());
+        assert!(app.unsaved());
+
+        app.run_action(&ctx, &format!("native.remove:{}", id.0));
+        assert!(app.doc.model().native_links().is_empty());
+        assert!(app.doc.model().get(external.id).is_none());
+        assert!(app.unsaved());
+        assert!(source.is_file());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

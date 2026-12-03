@@ -86,6 +86,22 @@ impl Builds {
         self.ctx = Some(ctx);
     }
 
+    /// Disconnect jobs for a previous set of linked buildings. Their late
+    /// replies must never populate the visible drawing or scene again.
+    pub fn reset(&mut self) {
+        let ctx = self.ctx.take();
+        *self = Self {
+            ctx,
+            ..Self::default()
+        };
+    }
+
+    pub fn repaint(&self) {
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
+        }
+    }
+
     fn snapshot(&mut self, model: &Model) -> Arc<Model> {
         let rev = model.revision();
         match &self.snapshot {

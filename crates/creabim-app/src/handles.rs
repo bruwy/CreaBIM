@@ -4838,7 +4838,7 @@ pub fn interact(
     input: &PaneInput,
     status: &mut Option<String>,
 ) -> bool {
-    let Some(id) = selection else {
+    let Some(id) = selection.filter(|id| doc.model().native_link_of(*id).is_none()) else {
         *drag = None;
         grips.reset(None);
         return false;

@@ -48,17 +48,15 @@ pub fn relative(host: &Path, source: &Path) -> PathBuf {
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
-    if absolute(a) == absolute(b) {
-        return true;
-    }
+    let same_path = absolute(a) == absolute(b);
     #[cfg(unix)]
-    {
+    if !same_path {
         use std::os::unix::fs::MetadataExt;
         if let (Ok(a), Ok(b)) = (a.metadata(), b.metadata()) {
             return a.dev() == b.dev() && a.ino() == b.ino();
         }
     }
-    false
+    same_path
 }
 
 fn source_path(host: &Path, source: &Path) -> Result<PathBuf, String> {

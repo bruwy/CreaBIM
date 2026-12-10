@@ -2264,6 +2264,24 @@ impl<'a> Importer<'a> {
             return self.import_free_mesh(id);
         }
         let world = self.g.placement(e.arg(5));
+        // Keep the meshed body for concave profiles with through-cuts.
+        // Rebuilding these as slabs can bridge concave caps incorrectly or
+        // duplicate cuts that are also declared as opening relationships.
+        if self.g.body(e).is_some_and(|body| {
+            let [item] = body.items.as_slice() else {
+                return false;
+            };
+            self.f
+                .get(*item)
+                .is_some_and(|row| row.is("IFCBOOLEANRESULT"))
+                && self
+                    .g
+                    .extrusion_with_through_cuts(*item, &world, 0)
+                    .is_some_and(|(prism, _)| prism.regions.iter().any(|r| r.has_concave_ring()))
+        }) {
+            self.import_free_mesh(id);
+            return;
+        }
         let p = match self.slab_shape(e, &world) {
             Ok(p) => p,
             Err(why) => {

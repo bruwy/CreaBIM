@@ -87,6 +87,20 @@ impl Region {
         Some(Self { outer, holes })
     }
 
+    pub(crate) fn has_concave_ring(&self) -> bool {
+        std::iter::once(&self.outer).chain(&self.holes).any(|ring| {
+            let sign = area2(ring).signum();
+            (0..ring.len()).any(|i| {
+                let (a, b, c) = (
+                    ring[i],
+                    ring[(i + 1) % ring.len()],
+                    ring[(i + 2) % ring.len()],
+                );
+                (b - a).perp_dot(c - b) * sign < -1e-10
+            })
+        })
+    }
+
     fn transformed(&self, m: &DMat4) -> Option<Self> {
         let tf = |l: &Vec<DVec2>| -> Vec<DVec2> {
             l.iter()
@@ -885,6 +899,13 @@ impl<'a> Geo<'a> {
                 let first = e.arg(1).as_ref();
                 let second = e.arg(2).as_ref();
                 let op = e.arg(0).as_enum().unwrap_or("DIFFERENCE");
+                if op == "DIFFERENCE" {
+                    if let Some((prism, cuts)) = self.extrusion_with_through_cuts(id, tf, depth) {
+                        extrude_mesh(&prism, out);
+                        self.cuts[0] += cuts;
+                        return out.faces.len() > before;
+                    }
+                }
                 if op == "UNION" {
                     for op in [first, second].into_iter().flatten() {
                         self.item(op, tf, out, depth + 1);
@@ -1009,6 +1030,85 @@ impl<'a> Geo<'a> {
         }
         append(out, local);
         out.faces.len() > before
+    }
+
+    /// Interior cuts through a whole extrusion are holes in its profile.
+    /// Keep the original outline instead of clipping its concave caps in 3D.
+    pub(crate) fn extrusion_with_through_cuts(
+        &mut self,
+        mut id: u64,
+        tf: &DMat4,
+        depth: usize,
+    ) -> Option<(Extrusion, usize)> {
+        use creabim_core::polygon;
+        const TOL: f64 = 1e-7;
+
+        let mut cutters = Vec::new();
+        loop {
+            let row = self.f.get(id)?;
+            if row.is("IFCEXTRUDEDAREASOLID") {
+                break;
+            }
+            if depth + cutters.len() >= MAX_DEPTH
+                || !row.is("IFCBOOLEANRESULT")
+                || row.arg(0).as_enum() != Some("DIFFERENCE")
+            {
+                return None;
+            }
+            let cutter = row.arg(2).as_ref()?;
+            if !self.f.get(cutter)?.is("IFCEXTRUDEDAREASOLID") {
+                return None;
+            }
+            cutters.push(cutter);
+            id = row.arg(1).as_ref()?;
+        }
+
+        let mut base = self.extrusion(id, tf)?;
+        let [region] = base.regions.as_mut_slice() else {
+            return None;
+        };
+        if base.vector.truncate().length() > TOL {
+            return None;
+        }
+        let inverse = base.position.inverse();
+        let bottom = base.vector.z.min(0.0);
+        let top = base.vector.z.max(0.0);
+        for &id in &cutters {
+            let cutter = self.extrusion(id, tf)?;
+            let [profile] = cutter.regions.as_slice() else {
+                return None;
+            };
+            let relative = inverse * cutter.position;
+            let direction = relative.transform_vector3(cutter.vector);
+            let start = relative.w_axis.z;
+            let end = start + direction.z;
+            if !profile.holes.is_empty()
+                || relative.x_axis.z.abs() > TOL
+                || relative.y_axis.z.abs() > TOL
+                || direction.truncate().length() > TOL
+                || start.min(end) > bottom + TOL
+                || start.max(end) < top - TOL
+            {
+                return None;
+            }
+            let mut hole = profile.transformed(&relative)?.outer;
+            let meets = |ring: &[DVec2]| {
+                ring.iter()
+                    .any(|a| hole.iter().any(|b| a.distance_squared(*b) < TOL * TOL))
+            };
+            if !polygon::inside(&hole, &region.outer)
+                || meets(&region.outer)
+                || region
+                    .holes
+                    .iter()
+                    .any(|other| meets(other) || polygon::overlap(other, &hole))
+            {
+                return None;
+            }
+            hole.reverse();
+            region.holes.push(hole);
+        }
+        Some((base, cutters.len()))
     }
 
     /// The second operand of a boolean as a closed solid around `first`:

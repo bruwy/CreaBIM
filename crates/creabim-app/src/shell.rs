@@ -6298,6 +6298,23 @@ mod tests {
     }
 
     #[test]
+    fn manage_opens_the_assemblies_window() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::test_app();
+        app.run_action(&ctx, "tab:3");
+        let top = app.top_state(&ctx);
+        let button = top["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["label"] == "Assemblies")
+            .expect("Assemblies on Manage");
+        assert_eq!(button["icon"], "layers-2");
+        app.run_action(&ctx, button["id"].as_str().unwrap());
+        assert!(app.asm.open);
+    }
+
+    #[test]
     fn browser_rows_carry_marks_for_the_search() {
         let app = crate::app::test_app();
         let model = app.doc.model();

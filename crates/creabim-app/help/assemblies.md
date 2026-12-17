@@ -4,7 +4,7 @@ Real walls, floors and roofs are made of layers: brick, cavity, insulation, bloc
 
 ## The Assemblies window
 
-Open it with *Materials › Assemblies…*, or the **⋯** on the browser's *Assemblies* group.
+Open it with *Manage › Assemblies*, *Materials › Assemblies…* or the **⋯** on the browser's *Assemblies* group.
 
 - Assemblies are grouped as walls, floors and roofs.
 - The layer table runs from the exterior face to the interior face: function, material and thickness, with buttons to reorder and remove layers.

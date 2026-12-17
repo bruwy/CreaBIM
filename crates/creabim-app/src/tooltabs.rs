@@ -201,6 +201,12 @@ pub fn entries(tab: usize) -> Vec<Entry> {
                 "Add, edit, delete and assign the project's materials",
             ),
             act(
+                "asm.browser",
+                "Assemblies",
+                "layers-2",
+                "Edit the layers of walls, floors and roofs",
+            ),
+            act(
                 "mat.patterns",
                 "Patterns",
                 "brick-wall",

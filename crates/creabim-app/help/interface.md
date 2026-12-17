@@ -22,7 +22,7 @@
 
 ## The tool tabs and tool row
 
-Four tabs hold the tools: **Model** (walls, doors, slabs, roofs, structure, objects, masses, rooms, site), **Annotate** (dimensions, tags, notes, details), **View** (levels, sections, elevations, crop boxes, references, sheets, schedules, graphic styles) and **Manage** (levels, grids, guides, project information, types, profiles, materials and the project's checks: doorways and layer joins). **Select** and **Align** are always there. Hover a tool for its name, its key and how to use it. `Shift+A` finds any tool by typing.
+Four tabs hold the tools: **Model** (walls, doors, slabs, roofs, structure, objects, masses, rooms, site), **Annotate** (dimensions, tags, notes, details), **View** (levels, sections, elevations, crop boxes, references, sheets, schedules, graphic styles) and **Manage** (levels, grids, guides, project information, types, profiles, materials, assemblies and the project's checks: doorways and layer joins). **Select** and **Align** are always there. Hover a tool for its name, its key and how to use it. `Shift+A` finds any tool by typing.
 
 The tools row says **what** you make; the strip under it says **how**, and the values.
 

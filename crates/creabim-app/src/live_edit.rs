@@ -133,29 +133,36 @@ pub(super) fn inspect_page(doc: &Document, args: Value) -> Result<Map<String, Va
     } else {
         parse(args)?
     };
-    if a.limit == 0 || a.limit > 200 {
+    let filtered = doc.model().iter().filter(|e| {
+        a.kind
+            .as_deref()
+            .is_none_or(|k| e.kind.name().eq_ignore_ascii_case(k))
+    });
+    element_page(doc, filtered, a.offset, a.limit)
+}
+
+pub(super) fn element_page<'a>(
+    doc: &Document,
+    filtered: impl Iterator<Item = &'a Element>,
+    offset: usize,
+    limit: usize,
+) -> Result<Map<String, Value>, String> {
+    if !(1..=200).contains(&limit) {
         return Err("limit must be between 1 and 200".into());
     }
-    let filtered: Vec<_> = doc
-        .model()
-        .iter()
-        .filter(|e| {
-            a.kind
-                .as_deref()
-                .is_none_or(|k| e.kind.name().eq_ignore_ascii_case(k))
-        })
-        .collect();
-    let elements: Vec<_> = filtered
-        .iter()
-        .skip(a.offset)
-        .take(a.limit)
-        .map(|e| json!({"id": e.id, "name": e.name, "kind": e.kind.name()}))
-        .collect();
+    let mut matched = 0;
+    let mut elements = Vec::new();
+    for e in filtered {
+        if matched >= offset && elements.len() < limit {
+            elements.push(json!({"id": e.id, "name": e.name, "kind": e.kind.name()}));
+        }
+        matched += 1;
+    }
     Ok(Map::from_iter([
         ("element_count".into(), json!(doc.model().len())),
-        ("matched_count".into(), json!(filtered.len())),
-        ("offset".into(), json!(a.offset)),
-        ("limit".into(), json!(a.limit)),
+        ("matched_count".into(), json!(matched)),
+        ("offset".into(), json!(offset)),
+        ("limit".into(), json!(limit)),
         ("elements".into(), json!(elements)),
     ]))
 }

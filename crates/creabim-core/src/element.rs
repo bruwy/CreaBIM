@@ -1560,6 +1560,12 @@ impl Slab {
             // edge j of the reversed outline is edge n - 2 - j run backwards
             self.bulges = (0..n).map(|j| -self.bulge((2 * n - 2 - j) % n)).collect();
         }
+        for edit in &mut self.layer_edges {
+            if edit.edge < n {
+                edit.edge = (2 * n - 2 - edit.edge) % n;
+            }
+        }
+        self.layer_edges.sort_by_key(|e| (e.layer, e.edge));
         self.boundary.reverse();
     }
 
@@ -3264,6 +3270,9 @@ mod tests {
             layer_edge_offsets(&s.layer_edges, 1, 4),
             [0.0, 0.0, 0.05, 0.0]
         );
+        s.reverse();
+        assert_eq!(s.layer_edges[0].edge, 0);
+        s.reverse();
         set_layer_edge(&mut s.layer_edges, 1, 2, 0.0);
         assert!(s.layer_edges.is_empty());
     }

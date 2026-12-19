@@ -222,6 +222,7 @@ pub fn transformed(model: &Model, e: &Element, t: &Xform) -> Option<Element> {
                     // a mirror keeps the exterior on the same side of the building
                     if factor.x * factor.y < 0.0 {
                         w.flip = !w.flip;
+                        w.bulge = -w.bulge;
                     }
                     let level = elevation(Some(w.level));
                     let base = level + w.base_offset;
@@ -1395,13 +1396,17 @@ mod tests {
     #[test]
     fn a_wall_mirrors_across_a_slanted_line_and_keeps_its_outside_out() {
         let m = sample_house();
-        let wall = m
+        let mut wall = m
             .iter()
             .find(|e| matches!(e.kind, ElementKind::Wall(_)))
-            .unwrap();
-        let ElementKind::Wall(w0) = &wall.kind else {
+            .unwrap()
+            .clone();
+        let ElementKind::Wall(w0) = &mut wall.kind else {
             panic!()
         };
+        w0.bulge = 0.25;
+        let w0 = w0.clone();
+        let wall = &wall;
         // across the line y = x: the plane through the origin facing (1, -1)
         let n = DVec3::new(1.0, -1.0, 0.0);
         let ElementKind::Wall(w) = mirrored(&m, wall, DVec3::ZERO, n).unwrap().kind else {
@@ -1411,6 +1416,7 @@ mod tests {
         assert!(w.start.distance(swap(w0.start)) < 1e-9);
         assert!(w.end.distance(swap(w0.end)) < 1e-9);
         assert_eq!(w.flip, !w0.flip);
+        assert_eq!(w.bulge, -w0.bulge);
         // a wall can't be turned upside down
         assert!(mirrored(&m, wall, DVec3::ZERO, DVec3::Z).is_none());
         // a normal a hair off level (read off a face's mesh) is level

@@ -3778,9 +3778,23 @@ pub fn transform(model: &Model, kind: &mut ElementKind, t: &Xform) -> Option<()>
             let nd = t.point2(d) - t.point2(DVec2::ZERO);
             s.direction = nd.to_angle().to_degrees().rem_euclid(360.0);
             s.base_offset += dz;
-            if let (Xform::Stretch { factor, .. }, Some(l)) = (t, s.landing.as_mut()) {
+            if let Xform::Stretch { factor, .. } = t {
                 if factor.x * factor.y < 0.0 {
-                    l.left = !l.left;
+                    if let Some(l) = &mut s.landing {
+                        l.left = !l.left;
+                    }
+                    // The stair's local x already follows the reflected direction.
+                    for p in &mut s.line {
+                        p.y = -p.y;
+                    }
+                    for bend in &mut s.bends {
+                        *bend = -*bend;
+                    }
+                    s.drawn = match s.drawn {
+                        StairLine::Left => StairLine::Right,
+                        StairLine::Right => StairLine::Left,
+                        StairLine::Walk => StairLine::Walk,
+                    };
                 }
             }
         }
@@ -4461,6 +4475,24 @@ mod tests {
 
     fn treads(lay: &StairLayout) -> u32 {
         lay.flights.iter().map(|f| f.risers - 1).sum::<u32>() + lay.landings.len() as u32
+    }
+
+    #[test]
+    fn a_mirrored_stair_keeps_its_drawn_edge_and_turns_the_other_way() {
+        let (mut s, _) = drawn(&[(1., 0.), (4., 0.), (4., 3.)], StairLine::Left);
+        s.bends = vec![30.0];
+        let mut kind = ElementKind::Stair(s);
+        let mirror = Xform::Stretch {
+            center: DVec3::ZERO,
+            factor: DVec3::new(1., -1., 1.),
+        };
+        transform(&Model::new(), &mut kind, &mirror).unwrap();
+        let ElementKind::Stair(s) = kind else {
+            panic!()
+        };
+        assert_eq!(s.drawn, StairLine::Right);
+        assert_eq!(s.bends, [-30.0]);
+        assert_eq!(s.line[2], DVec2::new(3., -3.));
     }
 
     #[test]

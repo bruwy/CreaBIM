@@ -87,10 +87,10 @@ impl CreaBimApp {
         expected_revision: Option<u64>,
     ) -> Result<(), String> {
         if document_id != Some(self.live_document_id.as_str()) {
-            return Err("The active document changed; inspect it before continuing".into());
+            return Err("The active document changed; inspect it before editing".into());
         }
         if expected_revision != Some(self.doc.model().revision()) {
-            return Err("The document revision changed; inspect it before continuing".into());
+            return Err("The document revision changed; inspect it before editing".into());
         }
         Ok(())
     }

@@ -146,7 +146,8 @@ impl CreaBimApp {
         let read_only = matches!(
             request.command.as_str(),
             "inspect_document" | "get_element" | "measure_room"
-        ) || live_query::handles(&request.command);
+        ) || live_query::handles(&request.command)
+            || live_schedules::handles(&request.command);
         let result = if !read_only && interacting() {
             Err("Finish the current interaction in CreaBIM before editing".into())
         } else {
@@ -194,6 +195,13 @@ impl CreaBimApp {
         }
 
         let model = self.doc.model();
+        if live_schedules::handles(command) {
+            self.guard_live_revision(document_id, expected_revision)?;
+            let mut result = live_schedules::read(model, command, args)?;
+            result["document_id"] = json!(self.live_document_id);
+            result["revision"] = json!(model.revision());
+            return Ok(result);
+        }
         if live_structure::handles(command) {
             self.guard_live_edit(document_id, expected_revision)?;
             self.use_active_wall_phase()?;
@@ -322,6 +330,9 @@ impl CreaBimApp {
         )
     }
 }
+
+#[path = "live_schedules.rs"]
+mod live_schedules;
 
 #[path = "live_structure.rs"]
 mod live_structure;

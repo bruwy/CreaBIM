@@ -80,8 +80,16 @@ For a spatial search, supply `bounds` as two XYZ corners (minimum and maximum), 
 - `live_inspect(offset, limit, kind)` also returns a page of elements. All filters are optional. Use `kind` to match an element type, `offset` to start at a different position and `limit` to retrieve up to 200 entries. The default page contains up to 50 results.
 - `live_get_element(document_id, element_id)` reads one element in the open document.
 - `live_move_element(document_id, expected_revision, element_id, delta)` applies an XYZ displacement in metres to a wall, slab, column or beam.
+- `live_copy_elements(document_id, expected_revision, element_ids, delta)` copies a group by `[dx, dy, dz]` in metres.
+- `live_rotate_elements(document_id, expected_revision, element_ids, center, degrees, copy=False)` turns the group around `[x, y]` in plan. Positive angles are counterclockwise.
+- `live_mirror_elements(document_id, expected_revision, element_ids, axis, copy=False)` reflects the group across a line through two XY points. Catalogue objects keep their type's shape and face the reflected direction.
+- `live_align_elements(document_id, expected_revision, element_ids, source, reference)` turns the group the shorter way around the midpoint of the supplied source edge, then moves it perpendicular to the reference line. Both lines use two XY points in metres, e.g. `source=[[0,0],[4,0]]` and `reference=[[6,0],[6,3]]`.
 - `live_delete_element(document_id, expected_revision, element_id)` deletes a wall, opening, column or beam that has no dependent elements.
 - `live_undo(document_id, expected_revision)` undoes the most recent edit, including edits made in the app.
+
+For group edits, pass 1–200 distinct IDs of walls, slabs, columns, beams, objects, stairs, railings or free meshes. Doors and windows follow their wall and stair rails follow their stair. Include the host if you list a dependent explicitly. Joined walls and stacked stairs follow in-place edits as in the editor. Copies of cut elements include their cutters. Moving or turning a group takes its rooms along. Translations also carry dimensions with loose ends where the editor can move them.
+
+Use `copy=True` on rotate or mirror to keep the originals. Mirroring a wall about its own centreline with an offset location line requires copy mode to avoid shifting the wall. Each call makes one undo step and returns `element_ids` in request order. Copies return new IDs and list any additional copies in `dependent_ids`.
 
 Use IDs from `live_inspect` and the latest revision for each edit. Live edits use the document's undo history. Save in CreaBIM to write edits to disk.
 

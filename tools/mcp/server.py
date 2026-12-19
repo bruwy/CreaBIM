@@ -204,6 +204,34 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
         return live_call('move_element', {'element_id': element_id, 'delta': delta},
                          document_id, expected_revision)
 
+    @mcp.tool(annotations=CREATE, structured_output=True)
+    def live_copy_elements(document_id: str, expected_revision: int, element_ids: list[str],
+                           delta: list[float]) -> dict[str, Any]:
+        """Copy a group by [dx, dy, dz] in metres. Walls bring their openings. Returns new IDs in input order."""
+        return live_call('copy_elements', {'element_ids': element_ids, 'delta': delta},
+                         document_id, expected_revision)
+
+    @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
+    def live_rotate_elements(document_id: str, expected_revision: int, element_ids: list[str],
+                             center: list[float], degrees: float, copy: bool = False) -> dict[str, Any]:
+        """Rotate a group in plan around [x, y] in metres. Positive angles turn counterclockwise. Set copy to keep originals."""
+        args = {'element_ids': element_ids, 'center': center, 'degrees': degrees, 'copy': copy}
+        return live_call('rotate_elements', args, document_id, expected_revision)
+
+    @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
+    def live_mirror_elements(document_id: str, expected_revision: int, element_ids: list[str],
+                             axis: list[list[float]], copy: bool = False) -> dict[str, Any]:
+        """Mirror a group across a line through two XY points in metres. Set copy to keep originals."""
+        return live_call('mirror_elements', {'element_ids': element_ids, 'axis': axis, 'copy': copy},
+                         document_id, expected_revision)
+
+    @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
+    def live_align_elements(document_id: str, expected_revision: int, element_ids: list[str],
+                            source: list[list[float]], reference: list[list[float]]) -> dict[str, Any]:
+        """Turn and shift a group to align its source edge with a reference line. Each is two XY points in metres."""
+        args = {'element_ids': element_ids, 'source': source, 'reference': reference}
+        return live_call('align_elements', args, document_id, expected_revision)
+
     @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
     def live_delete_element(document_id: str, expected_revision: int,
                             element_id: str) -> dict[str, Any]:

@@ -369,7 +369,110 @@ pub fn unfocus_soon(ctx: &egui::Context) {
 }
 
 /// An element changed as an edit changes it, or `None` when it can't be.
-type Change<'a> = dyn Fn(&creabim_core::Model, &Element) -> Option<Element> + 'a;
+pub(crate) type Change<'a> = dyn Fn(&creabim_core::Model, &Element) -> Option<Element> + 'a;
+
+/// Openings and rails follow their hosts, cuts are defined by their operands.
+pub(crate) fn host(e: &Element) -> Option<ElementId> {
+    match &e.kind {
+        ElementKind::Opening(o) => Some(o.host),
+        ElementKind::Railing(r) => r.stair.map(|s| s.stair),
+        _ => None,
+    }
+}
+
+pub(crate) fn moves_on_own(e: &Element, ids: &[ElementId], mode: Mode) -> bool {
+    match &e.kind {
+        ElementKind::Cut(_) => false,
+        ElementKind::Railing(_) if mode == Mode::Mirror => true,
+        _ => host(e).is_none_or(|id| !ids.contains(&id)),
+    }
+}
+
+/// A rail derives its path from its stair. Copies need a new rail, and
+/// mirroring a stair also has to exchange the sides of its rails.
+fn stair_rails(model: &creabim_core::Model, ids: &[ElementId]) -> Vec<ElementId> {
+    if !ids
+        .iter()
+        .any(|id| matches!(model.get(*id).map(|e| &e.kind), Some(ElementKind::Stair(_))))
+    {
+        return vec![];
+    }
+    model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            ElementKind::Railing(r)
+                if r.stair.is_some_and(|s| ids.contains(&s.stair)) && !ids.contains(&e.id) =>
+            {
+                Some(e.id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+pub(crate) fn carried(
+    model: &creabim_core::Model,
+    ids: &[ElementId],
+    mode: Mode,
+) -> Vec<ElementId> {
+    match mode {
+        Mode::Move | Mode::Rotate => transform::carried_along(model, ids),
+        Mode::Mirror => stair_rails(model, ids),
+        _ => vec![],
+    }
+}
+
+pub(crate) fn mirrored(
+    model: &creabim_core::Model,
+    e: &Element,
+    at: DVec3,
+    normal: DVec3,
+) -> Option<Element> {
+    if matches!(&e.kind, ElementKind::Railing(r) if r.stair.is_some()) {
+        let mut out = e.clone();
+        if let ElementKind::Railing(r) = &mut out.kind {
+            let side = r.stair.as_mut()?;
+            side.left = !side.left;
+        }
+        return Some(out);
+    }
+    transform::mirrored(model, e, at, normal)
+}
+
+/// A vertical copy translates both ends even when the top normally stays
+/// at the next storey.
+pub(crate) fn translated_copy(
+    model: &creabim_core::Model,
+    e: &Element,
+    delta: DVec3,
+) -> Option<Element> {
+    let mut out = transform::transformed(model, e, &Xform::Move(delta))?;
+    if delta.z != 0.0 {
+        match (&e.kind, &mut out.kind) {
+            (ElementKind::Column(old), ElementKind::Column(new)) => {
+                if let creabim_core::WallTop::UpToLevel { offset, .. } = &mut new.top {
+                    *offset += delta.z;
+                } else if old.height.is_none() {
+                    new.height = Some(old.height_in(model));
+                }
+            }
+            (ElementKind::Stair(old), ElementKind::Stair(new)) if old.height.is_none() => {
+                new.height = Some(old.rise(model));
+            }
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// A loose dimension may itself refer to an opening in a copied wall.
+pub(crate) fn hosts_first(copies: &mut [Element]) {
+    copies.sort_by_key(|e| match &e.kind {
+        ElementKind::Cut(_) | ElementKind::Dimension(_) => 2,
+        _ if host(e).is_some() => 1,
+        _ => 0,
+    });
+}
 
 /// Copies following the pointer, for Move with Ctrl: each click leaves one
 /// behind, as its own undo step.
@@ -384,31 +487,18 @@ struct CopyPreview {
 }
 
 impl CopyPreview {
-    fn new(doc: &Document, originals: &[Element]) -> Option<Self> {
-        let model = doc.model();
+    fn new(doc: &Document, originals: &[Element], mode: Mode) -> Option<Self> {
         let ids: Vec<ElementId> = originals.iter().map(|e| e.id).collect();
-        let set = transform::copy_set(model, &ids);
-        let elements: Vec<Element> = set
-            .iter()
-            .filter_map(|id| model.get(*id))
-            .cloned()
-            .collect();
-        let (mut copies, _) = transform::fresh_copies(model, &elements);
-        if copies.len() != elements.len() || copies.is_empty() {
+        let mut copies = copies_of_set(doc, &ids, |_| true);
+        if copies.is_empty() {
             return None;
         }
+        hosts_first(&mut copies);
         let copied: Vec<ElementId> = copies.iter().map(|c| c.id).collect();
-        let mut moves = Vec::with_capacity(copies.len());
-        for (c, o) in copies.iter_mut().zip(&elements) {
-            if ids.contains(&o.id) {
-                c.name = format!("{} copy", c.name);
-            }
-            moves.push(match &c.kind {
-                ElementKind::Opening(op) => !copied.contains(&op.host),
-                ElementKind::Cut(_) => false,
-                _ => true,
-            });
-        }
+        let moves = copies
+            .iter()
+            .map(|c| moves_on_own(c, &copied, mode))
+            .collect();
         let what = match ids.len() {
             1 => originals[0].name.clone(),
             n => format!("{n} elements"),
@@ -1114,14 +1204,7 @@ impl Modal {
         // only the 3D view works on the workplane
         let plane = plane.filter(|_| space == Space::Model);
         let mut elements: Vec<&Element> = ids.iter().filter_map(|id| model.get(*id)).collect();
-        // doors and windows go with their wall when it moves too
-        let hosts: Vec<ElementId> = elements.iter().map(|e| e.id).collect();
-        // so do cuts with what they cut
-        elements.retain(|e| match &e.kind {
-            ElementKind::Opening(o) => !hosts.contains(&o.host),
-            ElementKind::Cut(_) => false,
-            _ => true,
-        });
+        elements.retain(|e| moves_on_own(e, ids, mode));
         let blank = |pivot: DVec3, own: Vec<DVec3>, edit: LiveEdit| Modal {
             mode,
             face: None,
@@ -1260,14 +1343,14 @@ impl Modal {
         // reach those, and they stayed where the building had been). They
         // change neither the pivot nor the count of what is moved
         let along: Vec<(Element, DVec3)> =
-            if matches!(mode, Mode::Move | Mode::Rotate) && face.is_none() {
+            if matches!(mode, Mode::Move | Mode::Rotate | Mode::Mirror) && face.is_none() {
                 let moving: Vec<ElementId> = kept.iter().map(|k| k.0.id).collect();
-                transform::carried_along(model, &moving)
+                carried(model, &moving, mode)
                     .into_iter()
                     .filter_map(|id| {
                         let e = model.get(id)?;
                         let c = transform::pivot(model, id)?;
-                        takes(e, c).then(|| (e.clone(), c))
+                        (mode == Mode::Mirror || takes(e, c)).then(|| (e.clone(), c))
                     })
                     .collect()
             } else {
@@ -1337,7 +1420,7 @@ impl Modal {
         }
         // Mirror's Copy is a tick in its row, remembered (MU142)
         if mode.copies_by_default() && (mode != Mode::Mirror || mirror_copy()) {
-            m.copies = CopyPreview::new(doc, m.edit.originals());
+            m.copies = CopyPreview::new(doc, m.edit.originals(), mode);
             m.copy = m.copies.is_some();
         }
         Ok(m)
@@ -1718,9 +1801,7 @@ impl Modal {
                                 "Mirror: that line runs out of the plane; pick another.".into(),
                             );
                         }
-                        if let Err(e) =
-                            self.apply_with(doc, &|m, e| transform::mirrored(m, e, a, n))
-                        {
+                        if let Err(e) = self.apply_with(doc, &|m, e| mirrored(m, e, a, n)) {
                             self.shown = format!("Can't mirror that: {e}");
                             return Outcome::Running(self.shown.clone());
                         }
@@ -2335,7 +2416,7 @@ impl Modal {
                     c.applied = false;
                     self.placed += 1;
                     // the next copy has ids of its own
-                    self.copies = CopyPreview::new(doc, self.edit.originals());
+                    self.copies = CopyPreview::new(doc, self.edit.originals(), self.mode);
                     self.typed.clear();
                     return Outcome::Running(format!(
                         "{} placed. Click to place another, Esc to finish. Ctrl+Z undoes one at a time.",
@@ -2418,7 +2499,7 @@ impl Modal {
         if on {
             self.edit.cancel(doc);
             if self.copies.is_none() {
-                self.copies = CopyPreview::new(doc, self.edit.originals());
+                self.copies = CopyPreview::new(doc, self.edit.originals(), self.mode);
             }
             self.copy = self.copies.is_some();
         } else {
@@ -3255,7 +3336,7 @@ impl Modal {
     fn apply(&mut self, doc: &mut Document, t: &Xform) -> Result<(), String> {
         if let (true, Some(c), Xform::Move(d)) = (self.copy, &mut self.copies, t) {
             let d = *d;
-            return c.update(doc, &|m, e| transform::transformed(m, e, &Xform::Move(d)));
+            return c.update(doc, &|m, e| translated_copy(m, e, d));
         }
         let originals = self.edit.originals().to_vec();
         if let (Some(parts), Xform::Move(d)) = (&self.stretch, t) {
@@ -3447,7 +3528,7 @@ impl Modal {
         } else {
             self.target = Some(base + d);
             let n = d.normalize().cross(w).normalize();
-            if let Err(e) = self.apply_with(doc, &|m, e| transform::mirrored(m, e, base, n)) {
+            if let Err(e) = self.apply_with(doc, &|m, e| mirrored(m, e, base, n)) {
                 self.shown = format!("Can't mirror that: {e}");
             } else {
                 let what = match (&self.copies, self.copy) {
@@ -3494,7 +3575,7 @@ impl Modal {
             self.centred = Some(key);
             self.base = Some(c);
             self.target = Some(c + d);
-            match self.apply_with(doc, &|m, e| transform::mirrored(m, e, c, n)) {
+            match self.apply_with(doc, &|m, e| mirrored(m, e, c, n)) {
                 Err(e) => self.shown = format!("Can't mirror that: {e}"),
                 Ok(()) => {
                     let what = match (&self.copies, self.copy) {
@@ -4511,7 +4592,7 @@ pub fn duplicate(doc: &mut Document, ids: &[ElementId]) -> Result<Vec<ElementId>
         // one element: a lone door's copy goes beside it on its wall
         transform::duplicate(model, *one)
     } else {
-        copies_of_set(doc, ids)
+        copies_of_set(doc, ids, |_| true)
     };
     if copies.is_empty() {
         return Err("That can't be duplicated.".into());
@@ -4521,18 +4602,31 @@ pub fn duplicate(doc: &mut Document, ids: &[ElementId]) -> Result<Vec<ElementId>
 
 /// Copies of `ids` as copy and paste makes them (with what hangs on them),
 /// the picked ones named "… copy".
-fn copies_of_set(doc: &Document, ids: &[ElementId]) -> Vec<Element> {
+pub(crate) fn copies_of_set(
+    doc: &Document,
+    ids: &[ElementId],
+    keep: impl Fn(&Element) -> bool,
+) -> Vec<Element> {
     let model = doc.model();
-    let set = transform::copy_set(model, ids);
+    let mut set = transform::copy_set(model, ids);
+    set.extend(stair_rails(model, &set));
     let elements: Vec<Element> = set
         .iter()
         .filter_map(|id| model.get(*id))
+        .filter(|e| keep(e))
         .cloned()
         .collect();
     let (mut copies, _) = transform::fresh_copies(model, &elements);
+    if copies.len() != elements.len() {
+        return vec![];
+    }
     for (c, o) in copies.iter_mut().zip(&elements) {
         if ids.contains(&o.id) {
-            c.name = format!("{} copy", c.name);
+            c.name.push_str(" copy");
+        }
+        // A copy on its own must not be pulled back to the original stack.
+        if let ElementKind::Stair(s) = &mut c.kind {
+            s.typical = s.typical.filter(|base| model.get(*base).is_none());
         }
     }
     copies
@@ -4555,7 +4649,7 @@ pub fn duplicate_views(
     if !views {
         return None;
     }
-    let copies = copies_of_set(doc, ids);
+    let copies = copies_of_set(doc, ids, |_| true);
     if copies.is_empty() {
         return Some(Err("That can't be duplicated.".into()));
     }
@@ -4576,12 +4670,13 @@ pub fn views_duplicated(doc: &Document, copies: &[ElementId]) -> String {
 }
 
 /// Insert `copies` as one undo step; returns their ids.
-fn insert_copies(doc: &mut Document, copies: Vec<Element>) -> Result<Vec<ElementId>, String> {
+fn insert_copies(doc: &mut Document, mut copies: Vec<Element>) -> Result<Vec<ElementId>, String> {
     let name = match copies.len() {
         1 => copies[0].name.clone(),
         n => format!("{n} elements"),
     };
     let ids: Vec<ElementId> = copies.iter().map(|c| c.id).collect();
+    hosts_first(&mut copies);
     let mut tx = Transaction::new(format!("Duplicate {name}"));
     for c in copies {
         tx = tx.insert(c);

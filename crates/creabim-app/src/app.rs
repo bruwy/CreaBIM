@@ -21,7 +21,7 @@ use creabim_geom::{pick, plan::Pen, section::Drawing, PlanItem, SceneItem};
 use eframe::egui::{self, Color32, Rect, Sense, Vec2};
 use eframe::egui_wgpu;
 use glam::{DVec2, DVec3, Vec2 as GVec2, Vec3 as GVec3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[path = "actionbar.rs"]
 mod actionbar;
@@ -3236,20 +3236,25 @@ impl CreaBimApp {
         if self.selection.is_empty() {
             return;
         }
-        let keep = self.selection.all();
+        self.isolate_ids(&self.selection.all().into_iter().collect());
+    }
+
+    fn isolate_ids(&mut self, keep: &HashSet<ElementId>) {
         // keep what the selection needs to show: hosts, levels, cutters
         let model = self.doc.model();
         let mut needed = keep.clone();
-        for id in &keep {
+        for id in keep {
             if let Some(e) = model.get(*id) {
                 needed.extend(e.references());
             }
-            needed.extend(model.dependents(*id));
         }
+        // Find direct dependents of all selected elements in one pass.
         self.hidden = model
             .iter()
+            .filter(|e| {
+                !needed.contains(&e.id) && !e.references().iter().any(|id| keep.contains(id))
+            })
             .map(|e| e.id)
-            .filter(|id| !needed.contains(id))
             .collect();
         self.hidden_rev += 1;
         self.status = format!("Showing only {}. Alt+H shows everything again.", keep.len());
@@ -18330,6 +18335,35 @@ pub(crate) fn hidden_lines(
 #[cfg(test)]
 mod box_select_tests {
     use super::*;
+
+    #[test]
+    fn isolate_keeps_selected_elements_and_their_direct_references_and_dependents() {
+        let mut app = test_app();
+        let (opening, host) = app
+            .doc
+            .model()
+            .iter()
+            .find_map(|e| match &e.kind {
+                ElementKind::Opening(o) => Some((e.id, o.host)),
+                _ => None,
+            })
+            .unwrap();
+        for ids in [vec![opening], vec![host], vec![host, opening]] {
+            app.selection.extend(ids, false);
+            let selected = app.selection.all();
+            app.isolate_selected();
+            let model = app.doc.model();
+            let mut shown = selected.clone();
+            for &id in &selected {
+                shown.extend(model.get(id).unwrap().references());
+                shown.extend(model.dependents(id));
+            }
+            for e in model.iter() {
+                assert_eq!(app.hidden.contains(&e.id), !shown.contains(&e.id));
+            }
+            assert_eq!(app.selection.all(), selected);
+        }
+    }
 
     #[test]
     fn an_element_hidden_in_a_plan_has_its_outline_there_to_dash() {

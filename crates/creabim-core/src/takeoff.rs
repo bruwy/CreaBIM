@@ -106,6 +106,14 @@ pub struct Line {
 /// Every take-off line of the model, element by element in model order.
 pub fn lines(model: &Model) -> Vec<Line> {
     let mut out = Vec::new();
+    // Layer and finish materials are soft references. A missing material
+    // belongs in the same unassigned row as an element without a material.
+    let is_material = |id: &ElementId| {
+        matches!(
+            model.get(*id).map(|e| &e.kind),
+            Some(ElementKind::Material(_))
+        )
+    };
     // strip footings and wall ends as joined, worked out once
     let strips = crate::footing::strip_outlines(model);
     let joins = crate::wall_joins(model);
@@ -353,7 +361,7 @@ pub fn lines(model: &Model) -> Vec<Line> {
                     element: e.id,
                     category,
                     level: Some(level),
-                    material: l.material,
+                    material: l.material.filter(is_material),
                     layer: Some((i, l.function)),
                     thickness: l.thickness,
                     quantity: Quantity {
@@ -388,7 +396,7 @@ pub fn lines(model: &Model) -> Vec<Line> {
                         element: e.id,
                         category,
                         level: Some(level),
-                        material,
+                        material: material.filter(is_material),
                         layer: Some((i, LayerFunction::Finish)),
                         thickness: t,
                         quantity: Quantity {
@@ -480,16 +488,20 @@ pub fn by_material(model: &Model, lines: &[Line]) -> Vec<Total> {
 pub fn by_level(model: &Model, lines: &[Line]) -> Vec<Total> {
     let mut totals = total_by(model, lines, |l| l.level, false);
     for t in &mut totals {
-        let cost: Vec<f64> = lines
+        let mut pieces = std::collections::HashSet::new();
+        t.cost = lines
             .iter()
             .filter(|l| l.level == t.key)
             .filter_map(|l| {
-                let r = rate_of(model, l.material?)?;
-                // pieces are counted per element on each line
+                let material = l.material?;
+                let r = rate_of(model, material)?;
+                if r.per == RateUnit::Each {
+                    // Match by_material even when several layers share a material.
+                    return pieces.insert((l.element, material)).then_some(r.amount);
+                }
                 Some(r.amount * r.per.of(&l.quantity))
             })
-            .collect();
-        t.cost = (!cost.is_empty()).then(|| cost.iter().sum());
+            .reduce(|a, b| a + b);
     }
     totals.sort_by(|a, b| {
         let z = |t: &Total| {
@@ -606,6 +618,49 @@ mod tests {
     }
 
     #[test]
+    fn a_wall_layer_with_a_deleted_material_is_unassigned() {
+        let mut model = layered_house();
+        let mut layer = lines(&model)
+            .into_iter()
+            .find(|l| l.category == "Walls" && l.layer.is_some() && l.material.is_some())
+            .unwrap();
+        let id = layer.material.take().unwrap();
+        model.remove(id).unwrap();
+        let after = lines(&model);
+        assert!(after.contains(&layer));
+        assert!(by_material(&model, &after)
+            .iter()
+            .all(|t| t.key != Some(id)));
+    }
+
+    #[test]
+    fn repeated_layers_cost_one_piece_per_element_on_each_level() {
+        let mut doc = Document::from_model(layered_house());
+        let plaster = doc
+            .model()
+            .iter()
+            .find(|e| e.name == "Plaster, gypsum")
+            .unwrap()
+            .id;
+        doc.edit(plaster, "Price plaster", |e| {
+            if let ElementKind::Material(m) = &mut e.kind {
+                m.rate = Some(Rate {
+                    amount: 9.0,
+                    per: RateUnit::Each,
+                });
+            }
+        })
+        .unwrap();
+        let model = doc.model();
+        let lines = lines(model);
+        // The ground floor partition has plaster on both sides.
+        let levels = by_level(model, &lines);
+        assert_eq!(levels[0].cost, Some(5.0 * 9.0));
+        assert_eq!(levels[1].cost, Some(4.0 * 9.0));
+        assert_eq!(total_cost(model, &lines), 9.0 * 9.0);
+    }
+
+    #[test]
     fn a_rate_survives_saving_and_a_material_without_one_saves_as_before() {
         let r = Rate {
             amount: 12.5,
@@ -659,6 +714,10 @@ mod tests {
             "{}",
             l[0].quantity.volume
         );
+        // Deleted or invalid finish materials must not create phantom rows.
+        s.finish.tread_material = Some(ElementId::new());
+        s.finish.riser_material = Some(lv.id);
+        assert!(lines_of(&s).iter().all(|line| line.material.is_none()));
         // on stringers: far less, and no risers to finish
         s.build = StairBuild::Stringers;
         let l = lines_of(&s);

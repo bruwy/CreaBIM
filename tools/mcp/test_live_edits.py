@@ -46,6 +46,13 @@ class LiveElementEditsTest(unittest.IsolatedAsyncioTestCase):
             ('move_element', 'move_element', edit, {'element_id': 'wall', 'delta': [2, 3, 0]}),
             ('delete_element', 'delete_element', edit, {'element_id': 'wall'}),
             ('undo', 'undo', edit, {}),
+            ('copy_elements', 'copy_elements', edit, {'element_ids': ['a', 'b'], 'delta': [2, 0, 1]}),
+            ('rotate_elements', 'rotate_elements', edit,
+             {'element_ids': ['a'], 'center': [0, 1], 'degrees': 90, 'copy': False}),
+            ('mirror_elements', 'mirror_elements', edit,
+             {'element_ids': ['a'], 'axis': [[0, 1], [1, 2]], 'copy': True}),
+            ('align_elements', 'align_elements', edit,
+             {'element_ids': ['a'], 'source': [[0, 1], [1, 2]], 'reference': [[3, 0], [3, 1]]}),
         )
         async with bridge, stdio_client(params) as (reader, writer):
             async with ClientSession(reader, writer) as client:
@@ -63,3 +70,6 @@ class LiveElementEditsTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(requests[-1], {
                             'token': TOKEN, 'command': command, 'args': args, **guards,
                         })
+                self.assertFalse(tools['live_copy_elements'].annotations.destructiveHint)
+                for action in ('rotate_elements', 'mirror_elements', 'align_elements'):
+                    self.assertTrue(tools[f'live_{action}'].annotations.destructiveHint)

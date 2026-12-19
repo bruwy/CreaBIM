@@ -244,7 +244,14 @@ impl CreaBimApp {
         }
         if matches!(
             command,
-            "get_element" | "move_element" | "delete_element" | "undo"
+            "get_element"
+                | "move_element"
+                | "delete_element"
+                | "undo"
+                | "copy_elements"
+                | "rotate_elements"
+                | "mirror_elements"
+                | "align_elements"
         ) {
             if command == "get_element" {
                 if document_id != Some(self.live_document_id.as_str()) {

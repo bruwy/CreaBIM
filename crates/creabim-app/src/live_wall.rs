@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 
 #[path = "live_openings.rs"]
 mod live_openings;
+#[path = "live_rooms.rs"]
+mod live_rooms;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,8 +143,10 @@ impl CreaBimApp {
                 || !self.shell.keys.is_empty()
                 || self.shell.web.as_ref().is_some_and(|web| web.has_pending())
         };
-        let read_only = matches!(request.command.as_str(), "inspect_document" | "get_element")
-            || live_query::handles(&request.command);
+        let read_only = matches!(
+            request.command.as_str(),
+            "inspect_document" | "get_element" | "measure_room"
+        ) || live_query::handles(&request.command);
         let result = if !read_only && interacting() {
             Err("Finish the current interaction in CreaBIM before editing".into())
         } else {
@@ -196,6 +200,13 @@ impl CreaBimApp {
             let mut result = live_structure::execute(&mut self.doc, command, args)?;
             result["document_id"] = json!(self.live_document_id);
             result["revision"] = json!(self.doc.model().revision());
+            return Ok(result);
+        }
+        if command == "measure_room" {
+            self.guard_live_revision(document_id, expected_revision)?;
+            let mut result = live_rooms::measure(model, args)?;
+            result["document_id"] = json!(self.live_document_id);
+            result["revision"] = json!(model.revision());
             return Ok(result);
         }
         if command == "inspect_document" {

@@ -32,6 +32,11 @@ class LiveOpeningsTest(unittest.IsolatedAsyncioTestCase):
               'base_offset': -0.1, 'thickness': 0.25}),
             ('update_opening', 'update_opening', edit,
              {'element_id': 'hole', 'width': 0.45, 'height': 0.35, 'sill': 1.7, 'offset': 0.}),
+            ('measure_room', 'measure_room', edit, {'level_id': 'level', 'at': [1, 1]}),
+            ('measure_room', 'measure_room', edit, {'element_id': 'room'}),
+            ('create_room', 'create_room', edit, {**slab, 'name': 'Study', 'number': '01'}),
+            ('update_room', 'update_room', edit,
+             {'element_id': 'room', 'at': [2, 3], 'auto_height': True, 'floor_finish': ''}),
             ('create_door', 'create_door', edit, typed),
             ('create_door', 'create_door', edit, {**sized, 'sill': 0.}),
             ('update_door', 'update_door', edit,
@@ -73,7 +78,8 @@ class LiveOpeningsTest(unittest.IsolatedAsyncioTestCase):
                     await client.initialize()
                     tools = {tool.name: tool for tool in (await client.list_tools()).tools}
                     own_names = {f'live_{tool}' for tool, _, _, _ in cases}
-                    self.assertEqual(len(own_names), 12)
+                    self.assertEqual(len(own_names), 15)
+                    self.assertTrue(tools['live_measure_room'].annotations.readOnlyHint)
                     self.assertTrue(own_names <= tools.keys())
                     for tool, command, identifiers, args in cases:
                         with self.subTest(tool=tool, args=args):

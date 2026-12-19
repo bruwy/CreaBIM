@@ -176,6 +176,8 @@ impl CreaBimApp {
                 };
                 let ids = groups::members(self.doc.model(), id);
                 let with = creabim_core::transform::copy_set(self.doc.model(), &ids);
+                #[cfg(feature = "live-mcp")]
+                self.restore_live_isolation();
                 let h = &mut self.groups_ui.hidden;
                 if let Some(i) = h.iter().position(|x| *x == id) {
                     h.remove(i);

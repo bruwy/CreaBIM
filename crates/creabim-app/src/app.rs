@@ -21,7 +21,7 @@ use creabim_geom::{pick, plan::Pen, section::Drawing, PlanItem, SceneItem};
 use eframe::egui::{self, Color32, Rect, Sense, Vec2};
 use eframe::egui_wgpu;
 use glam::{DVec2, DVec3, Vec2 as GVec2, Vec3 as GVec3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[path = "actionbar.rs"]
 mod actionbar;
@@ -189,6 +189,8 @@ pub struct CreaBimApp {
     /// Outside the docked workspace, remember which modelling pane was activated.
     #[cfg(feature = "live-mcp")]
     live_plan_active: bool,
+    #[cfg(feature = "live-mcp")]
+    before_live_isolation: Option<HashSet<ElementId>>,
     selection: Selection,
     /// Selected face when a free mesh is selected (mesh edit mode).
     face: Option<usize>,
@@ -711,6 +713,8 @@ impl CreaBimApp {
             live_document_id: ElementId::new().0.to_string(),
             #[cfg(feature = "live-mcp")]
             live_plan_active: false,
+            #[cfg(feature = "live-mcp")]
+            before_live_isolation: None,
             selection: Selection::default(),
             face: None,
             active_view: None,
@@ -873,6 +877,8 @@ impl CreaBimApp {
         #[cfg(feature = "live-mcp")]
         {
             self.live_document_id = ElementId::new().0.to_string();
+            self.before_live_isolation = None;
+            self.plan.live_highlight = None;
         }
         self.selection.clear();
         self.hidden.clear();
@@ -1773,9 +1779,13 @@ impl CreaBimApp {
 
     /// The box round the selected elements in 3D.
     fn selection_bounds(&self) -> Option<(GVec3, GVec3)> {
+        self.scene_bounds(|id| self.selection.contains(id))
+    }
+
+    fn scene_bounds(&self, mut include: impl FnMut(ElementId) -> bool) -> Option<(GVec3, GVec3)> {
         self.scene
             .iter()
-            .filter(|s| self.selection.contains(s.id))
+            .filter(|s| include(s.id))
             .filter_map(|s| s.mesh.bounds())
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }
@@ -2165,7 +2175,7 @@ impl CreaBimApp {
         // selection orange, on its own plane (MU38)
         let picked: Vec<Vec<egui::Pos2>> = refs
             .iter()
-            .filter(|(id, _)| self.selection.contains(*id))
+            .filter(|(id, _)| self.plan.draw_selected(&self.selection, *id))
             .filter_map(|(_, r)| {
                 let c = r.outline()?;
                 let model = self.doc.model();
@@ -3124,26 +3134,28 @@ impl CreaBimApp {
         self.status = format!("{} selected.", self.selection.len());
     }
 
+    fn is_selectable(&self, e: &Element) -> bool {
+        !self.hidden.contains(&e.id)
+            && !matches!(
+                e.kind,
+                ElementKind::Level(_)
+                    | ElementKind::View(_)
+                    | ElementKind::Sheet(_)
+                    | ElementKind::Viewport(_)
+                    | ElementKind::Material(_)
+                    | ElementKind::Units(_)
+                    | ElementKind::Project(_)
+                    | ElementKind::SheetTemplate(_)
+                    | ElementKind::CropBox(_)
+            )
+    }
+
     /// Everything Select all takes.
     pub(super) fn selectable_ids(&self) -> Vec<ElementId> {
         self.doc
             .model()
             .iter()
-            .filter(|e| {
-                !self.hidden.contains(&e.id)
-                    && !matches!(
-                        e.kind,
-                        ElementKind::Level(_)
-                            | ElementKind::View(_)
-                            | ElementKind::Sheet(_)
-                            | ElementKind::Viewport(_)
-                            | ElementKind::Material(_)
-                            | ElementKind::Units(_)
-                            | ElementKind::Project(_)
-                            | ElementKind::SheetTemplate(_)
-                            | ElementKind::CropBox(_)
-                    )
-            })
+            .filter(|e| self.is_selectable(e))
             .map(|e| e.id)
             .collect()
     }
@@ -3224,6 +3236,8 @@ impl CreaBimApp {
         let n = ids.len();
         // a wall's doors and windows go with it
         let with = creabim_core::transform::copy_set(self.doc.model(), &ids);
+        #[cfg(feature = "live-mcp")]
+        self.restore_live_isolation();
         self.hidden.extend(with);
         self.hidden_rev += 1;
         self.selection.clear();
@@ -3236,11 +3250,16 @@ impl CreaBimApp {
         if self.selection.is_empty() {
             return;
         }
-        let keep = self.selection.all();
+        #[cfg(feature = "live-mcp")]
+        self.restore_live_isolation();
+        self.isolate_ids(&self.selection.all().into_iter().collect());
+    }
+
+    fn isolate_ids(&mut self, keep: &HashSet<ElementId>) {
         // keep what the selection needs to show: hosts, levels, cutters
         let model = self.doc.model();
         let mut needed = keep.clone();
-        for id in &keep {
+        for id in keep {
             if let Some(e) = model.get(*id) {
                 needed.extend(e.references());
             }
@@ -3256,6 +3275,8 @@ impl CreaBimApp {
     }
 
     fn show_all(&mut self) {
+        #[cfg(feature = "live-mcp")]
+        self.restore_live_isolation();
         let n = self.hidden.len();
         self.hidden.clear();
         self.hidden_rev += 1;
@@ -3310,6 +3331,19 @@ impl CreaBimApp {
 
     // ---- 3D -------------------------------------------------------------
 
+    fn geometry_revision(&self) -> u64 {
+        // what is built here is the scene's own: a view's look, or a note
+        // on a sheet, changes none of it (a click on a drawing style
+        // rebuilt these buffers, 18 ms). With the drawing shown in 3D it
+        // is part of what is built, so then any change counts
+        let model = self.doc.model();
+        if self.plan_in_3d {
+            model.revision()
+        } else {
+            model.scene_revision()
+        }
+    }
+
     /// What the 3D view's buffers are built from, with the scene of
     /// revision `scene_rev`: they are built again when it changes.
     fn geometry_key_at(&self, scene_rev: u64) -> GeometryKey {
@@ -3339,15 +3373,7 @@ impl CreaBimApp {
         // drag never waits for the 3D view (A6-1.2); the first is built here
         let model = self.doc.model();
         let shown = self.geometry_key.as_ref().map(|k| k.0 .0);
-        // what is built here is the scene's own: a view's look, or a note
-        // on a sheet, changes none of it (a click on a drawing style
-        // rebuilt these buffers, 18 ms). With the drawing shown in 3D it
-        // is part of what is built, so then any change counts
-        let now = if self.plan_in_3d {
-            model.revision()
-        } else {
-            model.scene_revision()
-        };
+        let now = self.geometry_revision();
         // a shape that stands alone, following the pointer: built again by
         // itself into the scene as it was, here and now
         let patched = || {
@@ -4022,7 +4048,11 @@ impl CreaBimApp {
         let (mut tris, mut lines, mut top) = (vec![], vec![], vec![]);
         // a selected grid line, through everything (MU72)
         top.extend(self.selected_grid_lines_3d());
-        for item in self.scene.iter().filter(|i| self.selection.contains(i.id)) {
+        for item in self
+            .scene
+            .iter()
+            .filter(|i| self.plan.draw_selected(&self.selection, i.id))
+        {
             if item.ghost {
                 for &(a, b) in snaps::feature_edges_cached(&item.mesh).iter() {
                     top.push(line_vertex(a.as_vec3().to_array(), highlight));
@@ -8078,7 +8108,7 @@ impl CreaBimApp {
             if left_out.contains(&e.id) {
                 continue;
             }
-            let stroke = if self.selection.contains(e.id) {
+            let stroke = if self.plan.draw_selected(&self.selection, e.id) {
                 egui::Stroke::new(2.0, planview::accent_selected())
             } else {
                 egui::Stroke::new(1.0, planview::GUIDE_COLOR)
@@ -8108,7 +8138,7 @@ impl CreaBimApp {
             let Some(pts) = pts else {
                 continue;
             };
-            let fill = if self.selection.contains(e.id) {
+            let fill = if self.plan.draw_selected(&self.selection, e.id) {
                 planview::accent_selected().gamma_multiply(0.24)
             } else {
                 Color32::from_rgba_unmultiplied(40, 70, 140, 40)
@@ -8126,7 +8156,7 @@ impl CreaBimApp {
             if left_out.contains(&id) {
                 continue;
             }
-            let selected = self.selection.contains(id);
+            let selected = self.plan.draw_selected(&self.selection, id);
             let stroke = if selected {
                 egui::Stroke::new(2.5, planview::accent_selected())
             } else {
@@ -8567,6 +8597,24 @@ impl CreaBimApp {
         }
     }
 
+    fn filter_drawing(&self, drawing: &mut Drawing) {
+        if !self.hidden.is_empty() {
+            drawing.items.retain(|it| !self.hidden.contains(&it.id()));
+        }
+        if self.shell.settings.guides_hidden {
+            // kept in the model, left out of every view (and so not snapped to)
+            drawing.items.retain(|it| {
+                !matches!(
+                    it,
+                    PlanItem::Line {
+                        pen: Pen::Guide,
+                        ..
+                    }
+                )
+            });
+        }
+    }
+
     fn show_plan(&mut self, ui: &mut egui::Ui, rect: Rect, background: Color32) {
         let _perf = Perf::new("show_plan");
         let Some(view) = self.active_view else { return };
@@ -8652,21 +8700,7 @@ impl CreaBimApp {
             };
             drop(_pp);
             let _pr = Perf::new("show_plan: hidden and guides");
-            if !self.hidden.is_empty() {
-                drawing.items.retain(|it| !self.hidden.contains(&it.id()));
-            }
-            if self.shell.settings.guides_hidden {
-                // kept in the model, left out of every view (and so not snapped to)
-                drawing.items.retain(|it| {
-                    !matches!(
-                        it,
-                        PlanItem::Line {
-                            pen: Pen::Guide,
-                            ..
-                        }
-                    )
-                });
-            }
+            self.filter_drawing(&mut drawing);
             drop(_pr);
             // its palette (pens stage 7): drawn as on white paper, then
             // given the palette's colours, as dark paper turns greys over

@@ -525,6 +525,8 @@ pub struct PlanState {
     /// Elements shown as if selected without being so (a type's instances,
     /// from its Show in model), and whether the rest is drawn faint.
     pub spotlight: Vec<ElementId>,
+    #[cfg(feature = "live-mcp")]
+    pub live_highlight: Option<(std::time::Instant, HashSet<ElementId>)>,
     pub spotlight_ghost: bool,
     /// The points clicked so far for a chain of walls (or beams, grid
     /// lines...), on a level, for alignment tracking.
@@ -762,6 +764,8 @@ impl Default for PlanState {
             refs_used: HashMap::new(),
             boxed: false,
             spotlight: vec![],
+            #[cfg(feature = "live-mcp")]
+            live_highlight: None,
             spotlight_ghost: false,
             chain: (None, vec![]),
             rested: (None, vec![]),
@@ -815,6 +819,19 @@ impl Default for PlanState {
 }
 
 impl PlanState {
+    /// Only affects painting. Grips, properties and edits still use the real selection.
+    pub(crate) fn draw_selected(&self, selection: &Selection, id: ElementId) -> bool {
+        #[cfg(feature = "live-mcp")]
+        if self
+            .live_highlight
+            .as_ref()
+            .is_some_and(|(_, ids)| ids.contains(&id))
+        {
+            return true;
+        }
+        selection.contains(id)
+    }
+
     /// Rebuild every view's snaps on their next draw (a snap setting
     /// that changes what is snapped to).
     pub fn forget_snaps(&mut self) {
@@ -1283,7 +1300,7 @@ pub fn show(
         .filter(|id| !selection.contains(*id) && !response.dragged());
     let hovered_slab = hovered.filter(|id| slabs.iter().any(|(s, _)| s == id));
     for (id, points) in &slabs {
-        let fill = if selection.contains(*id) {
+        let fill = if state.draw_selected(selection, *id) {
             SLAB_SELECTED
         } else if hovered_slab == Some(*id) {
             SLAB_HOVER
@@ -1352,7 +1369,7 @@ pub fn show(
     }
     for item in shown {
         let lit = state.spotlight.contains(&item.id());
-        let selected = selection.contains(item.id()) || lit;
+        let selected = state.draw_selected(selection, item.id()) || lit;
         if ghost && !selected {
             draw_item(&faint, &xf, item, false, mm);
         } else if xray {
@@ -1427,7 +1444,7 @@ pub fn show(
             &|p| xf.to_screen(p),
         );
         for (id, r) in creabim_core::reference::in_view(doc.model(), view) {
-            let lit = selection.contains(id);
+            let lit = state.draw_selected(selection, id);
             if !(lit || hovered == Some(id)) {
                 continue;
             }
@@ -1509,8 +1526,11 @@ pub fn show(
                 doc.model().get(id).map(|e| &e.kind),
                 Some(ElementKind::CropBox(c)) if !c.frame_hidden
             );
-            let Some((w, c)) = crop_frame_look(selection.contains(id), hovered == Some(id), shown)
-            else {
+            let Some((w, c)) = crop_frame_look(
+                state.draw_selected(selection, id),
+                hovered == Some(id),
+                shown,
+            ) else {
                 continue;
             };
             let corners = [lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y), lo];
@@ -1522,7 +1542,7 @@ pub fn show(
     }
     // a selected mark is traced in the accent, as a hover traces it
     for item in plan.items.iter().filter(|it| is_mark(it)) {
-        if selection.contains(item.id()) && !ghost {
+        if state.draw_selected(selection, item.id()) && !ghost {
             trace(&painter, &xf, item, accent_selected(), mm);
         }
     }
@@ -7116,7 +7136,7 @@ fn crop_rects(model: &creabim_core::Model, view: ElementId) -> Vec<(ElementId, D
         .collect()
 }
 
-fn fit(d: &Drawing, rect: Rect) -> (DVec2, f32) {
+pub(crate) fn fit(d: &Drawing, rect: Rect) -> (DVec2, f32) {
     match d.bounds() {
         Some((lo, hi)) => {
             let size = (hi - lo).max(DVec2::splat(1.0));

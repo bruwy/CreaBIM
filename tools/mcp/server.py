@@ -7,7 +7,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -196,6 +196,37 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
     def live_get_element(document_id: str, element_id: str) -> dict[str, Any]:
         """Read an element from the open document by UUID. Find IDs with live_inspect."""
         return live_call('get_element', {'element_id': element_id}, document_id)
+
+    @mcp.tool(annotations=CREATE, structured_output=True)
+    def live_set_selection(document_id: str, expected_revision: int,
+                           element_ids: list[str] | None = None,
+                           mode: Literal['replace', 'add', 'remove', 'clear'] = 'replace') -> dict[str, Any]:
+        """Replace, add or remove 1–200 distinct IDs. Replace and add follow Select All. Omit IDs for clear."""
+        return live_call('set_selection', {'element_ids': element_ids or [], 'mode': mode},
+                         document_id, expected_revision)
+
+    @mcp.tool(annotations=CREATE, structured_output=True)
+    def live_zoom_to_elements(document_id: str, expected_revision: int,
+                              element_ids: list[str]) -> dict[str, Any]:
+        """Frame 1–200 distinct elements in the focused pane without changing selection."""
+        return live_call('zoom_to_elements', {'element_ids': element_ids}, document_id, expected_revision)
+
+    @mcp.tool(annotations=CREATE, structured_output=True)
+    def live_highlight_elements(document_id: str, expected_revision: int,
+                                element_ids: list[str]) -> dict[str, Any]:
+        """Highlight up to 200 distinct elements for five seconds. Pass [] to end early."""
+        return live_call('highlight_elements', {'element_ids': element_ids}, document_id, expected_revision)
+
+    @mcp.tool(annotations=CREATE, structured_output=True)
+    def live_isolate_elements(document_id: str, expected_revision: int,
+                              element_ids: list[str]) -> dict[str, Any]:
+        """Temporarily isolate 1–200 distinct elements and their related geometry."""
+        return live_call('isolate_elements', {'element_ids': element_ids}, document_id, expected_revision)
+
+    @mcp.tool(annotations=CREATE, structured_output=True)
+    def live_clear_isolation(document_id: str, expected_revision: int) -> dict[str, Any]:
+        """Restore the visibility in effect before live_isolate_elements."""
+        return live_call('clear_isolation', {}, document_id, expected_revision)
 
     @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
     def live_move_element(document_id: str, expected_revision: int, element_id: str,

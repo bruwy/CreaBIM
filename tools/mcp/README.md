@@ -97,6 +97,18 @@ Pass `document_id`, `expected_revision` and `element_id` to each update. All len
 
 For example, to make a door 900 mm wide and centre it 2 m along its wall, pass `width=0.9` and `center=2` together. You can change the frame or swing in the same call. Geometry edits require a standalone wall opening and a host without top attachments. An invalid position or overlap rejects the whole edit.
 
+### Selection and visibility
+
+Get the open document's `document_id`, `revision` and element IDs with `live_inspect`. Pass the revision as `expected_revision`. These commands change the window only. They leave the model, undo history and saved state alone. Finish any active edit or drag first.
+
+- `live_set_selection` accepts `mode` values `replace` (default), `add`, `remove` and `clear`. Replace and add follow Select All. A hidden element, level, view or other unselectable ID rejects the whole request. Omit `element_ids` for `clear`. The result includes `selection_count` and `active_element_id`.
+- `live_zoom_to_elements` frames visible geometry in the focused drawing or 3D view. Check `framed_count` for a partial match. If nothing can be framed, the camera stays put and the request fails.
+- `live_highlight_elements` lights the targets where drawn for five seconds. Pass `[]` to stop early. It leaves the actual selection alone.
+- `live_isolate_elements` uses native isolation, including hosts and direct dependents. Repeat to change the targets.
+- `live_clear_isolation` restores the visibility from before the first isolation. It returns `restored: false` if no live isolation remains. Manual hide, isolate and show commands take over from live isolation.
+
+Supply 1–200 distinct `element_ids` per request, except when clearing. For example, zoom to a wall and highlight it with the same IDs and revision. Only `live_set_selection` changes what a subsequent user edit will act on.
+
 ### Doors, windows, slabs, stairs and railings
 
 - `live_create_door` and `live_create_window` take a host `wall_id`. Choose a door or window type from `live_inspect` and pass the center measured from the wall start. For explicit dimensions, pass `name`, `offset` to the near edge from the wall start, `width`, `height` and `sill`.

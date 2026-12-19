@@ -41,6 +41,7 @@ class LiveElementEditsTest(unittest.IsolatedAsyncioTestCase):
                 'bounds': [[0, 0, 0], [10, 10, 3]], 'near': [3, 2, 1], 'radius': 2,
                 'offset': 3, 'limit': 5,
             }),
+            ('get_changes', 'get_changes', document, {'since_revision': 5}),
             ('inspect', 'inspect_document', {}, {'offset': 1, 'limit': 10, 'kind': 'Wall'}),
             ('get_element', 'get_element', document, {'element_id': 'wall'}),
             ('move_element', 'move_element', edit, {'element_id': 'wall', 'delta': [2, 3, 0]}),
@@ -52,7 +53,8 @@ class LiveElementEditsTest(unittest.IsolatedAsyncioTestCase):
                 await client.initialize()
                 tools = {tool.name: tool for tool in (await client.list_tools()).tools}
                 for action in ('get_context', 'get_selection', 'query_elements',
-                               'get_elements', 'get_element'):
+                               'get_elements', 'get_element',
+                               'get_changes'):
                     self.assertTrue(tools[f'live_{action}'].annotations.readOnlyHint)
                 for action in ('move_element', 'delete_element', 'undo'):
                     self.assertTrue(tools[f'live_{action}'].annotations.destructiveHint)

@@ -283,19 +283,16 @@ fn read_objects(link: &NativeLink, levels: &[&Element]) -> Result<Vec<Element>, 
                 }
             }
         }
-        let merged: HashSet<_> = aliases.values().copied().collect();
-        let mut query = tx.prepare("SELECT data FROM elements WHERE kind IN ('Level','Grid','GridGroup','Wall','Slab','Opening','FreeMesh','Sketch','Material','Cut','Column','Beam','Roof','Stair','Railing','Assembly','ElementType','Shaft','Object','Footing','Part','Site','Room','RoomSeparator','Ceiling','Join') ORDER BY ord")?;
-        creabim_core::native_links::with_source_ids(link.id, aliases, || {
-            let mut out = Vec::new();
-            for row in query.query_map([], |r| r.get::<_, String>(0))? {
-                let e: Element = crate::from_json(&row?)?;
-                if matches!(e.kind, ElementKind::Level(_)) && merged.contains(&e.id) {
-                    continue;
-                }
+        let mut query = tx.prepare("SELECT data FROM elements ORDER BY ord")?;
+        let mut out = Vec::new();
+        for row in query.query_map([], |r| r.get::<_, String>(0))? {
+            let element = crate::from_json(&row?)?;
+            if let Some(e) = creabim_core::native_links::project_element(element, link.id, &aliases)
+            {
                 out.push(e);
             }
-            Ok(out)
-        })
+        }
+        Ok(out)
     }
     read(link, levels).map_err(|e| format!("{}: {e}", link.resolved.display()))
 }

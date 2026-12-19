@@ -974,43 +974,41 @@ impl CreaBimApp {
         }
         match creabim_store::load(path) {
             Ok(mut doc) => {
-                let (pads, wells, ceilings) = if !doc.model().native_links().is_empty() {
+                // pads, pits, spot heights and contours an earlier file
+                // kept inside a terrain become elements of their own: one
+                // step, which undoes
+                let pads = match creabim_core::site::earlier_pads(doc.model()) {
+                    Some(tx) => {
+                        let n = tx.ops.len();
+                        doc.commit(tx).is_ok().then_some(n)
+                    }
+                    None => None,
+                };
+                // wells an earlier version cut round a spiral, a curve or
+                // winders with an outline that crossed itself: cut again,
+                // one step, which undoes (MU102)
+                let wells = creabim_core::stairwell::mend_wells(doc.model()).and_then(|tx| {
+                    let n = tx.ops.len();
+                    doc.commit(tx).is_ok().then_some(n)
+                });
+                // ceiling heights an earlier version wrote as plain text
+                // become tags in the ceiling plans: one step, which undoes
+                // (MU142)
+                let ceilings = creabim_core::room::tag_ceilings(doc.model()).and_then(|tx| {
+                    let n = tx.ops.len();
+                    doc.commit(tx).is_ok().then_some(n)
+                });
+                if !doc.model().native_links().is_empty() {
                     let _ = doc.commit(missing_plan_views(doc.model()));
                     self.show_document(doc);
-                    (None, None, None)
                 } else {
-                    // pads, pits, spot heights and contours an earlier file
-                    // kept inside a terrain become elements of their own: one
-                    // step, which undoes
-                    let pads = match creabim_core::site::earlier_pads(doc.model()) {
-                        Some(tx) => {
-                            let n = tx.ops.len();
-                            doc.commit(tx).is_ok().then_some(n)
-                        }
-                        None => None,
-                    };
-                    // wells an earlier version cut round a spiral, a curve or
-                    // winders with an outline that crossed itself: cut again,
-                    // one step, which undoes (MU102)
-                    let wells = creabim_core::stairwell::mend_wells(doc.model()).and_then(|tx| {
-                        let n = tx.ops.len();
-                        doc.commit(tx).is_ok().then_some(n)
-                    });
-                    // ceiling heights an earlier version wrote as plain text
-                    // become tags in the ceiling plans: one step, which undoes
-                    // (MU142)
-                    let ceilings = creabim_core::room::tag_ceilings(doc.model()).and_then(|tx| {
-                        let n = tx.ops.len();
-                        doc.commit(tx).is_ok().then_some(n)
-                    });
                     let model = doc.model().clone();
                     self.load_model(model.clone());
                     // keep the saved undo history when no views had to be added
                     if self.doc.model() == &model {
                         self.doc = doc;
                     }
-                    (pads, wells, ceilings)
-                };
+                }
                 self.watch = Default::default();
                 self.recent.add(path);
                 self.path = path.to_string();
@@ -19128,6 +19126,68 @@ mod prop_tab_tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn native_link_open_repairs_only_the_centrals_ceiling_tags() {
+        let dir = std::env::temp_dir().join(format!("creabim-link-repair-{}", ElementId::new().0));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = dir.join("central.creabim");
+        let source = dir.join("source.creabim");
+        let level = Element::new(
+            "Ground",
+            ElementKind::Level(creabim_core::Level {
+                elevation: 0.,
+                height: 3.,
+            }),
+        );
+        let mut view = View::plan(level.id);
+        view.ceiling_plan = true;
+        let ceiling = Element::new(
+            "Ceiling",
+            ElementKind::Ceiling(creabim_core::room::Ceiling::drawn(
+                level.id,
+                vec![DVec2::ZERO, DVec2::X, DVec2::Y],
+                2.4,
+            )),
+        );
+        let mut central = Document::from_model(
+            Model::from_elements([
+                level,
+                Element::new("Plan", ElementKind::View(view)),
+                ceiling.clone(),
+            ])
+            .unwrap(),
+        );
+        creabim_store::save(&source, &central).unwrap();
+        creabim_store::native_links::attach(&mut central, &host, &source).unwrap();
+        creabim_store::save(&host, &central).unwrap();
+        let mut app = test_app();
+        app.recent = Default::default();
+        app.open_path(host.to_str().unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+        let model = app.doc.model();
+        assert_eq!(
+            model
+                .iter()
+                .filter(|e| matches!(e.kind, ElementKind::Ceiling(_)))
+                .count(),
+            2
+        );
+        let hosts: Vec<_> = model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                ElementKind::Tag(t) => Some(t.host),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hosts, [ceiling.id]);
+        assert!(app.doc.undo());
+        assert!(!app
+            .doc
+            .model()
+            .iter()
+            .any(|e| matches!(e.kind, ElementKind::Tag(_))));
     }
 
     #[test]

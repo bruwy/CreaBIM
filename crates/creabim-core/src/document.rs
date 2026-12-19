@@ -434,9 +434,11 @@ impl Document {
             return false;
         };
         let tx = step.tx.inverse();
-        if self.check_native_links(&tx).is_err() || tx.apply(&mut self.model).is_err() {
+        if self.check_native_links(&tx).is_err() {
             return false;
         }
+        tx.apply(&mut self.model)
+            .expect("undoing a committed transaction cannot fail");
         let step = self.undo.pop().unwrap();
         self.redo.push(step);
         true
@@ -454,9 +456,11 @@ impl Document {
             return false;
         };
         let tx = tx.tx.inverse();
-        if self.check_native_links(&tx).is_err() || tx.apply(&mut self.model).is_err() {
+        if self.check_native_links(&tx).is_err() {
             return false;
         }
+        tx.apply(&mut self.model)
+            .expect("undoing a committed transaction cannot fail");
         self.undo.pop();
         true
     }
@@ -466,9 +470,11 @@ impl Document {
             return false;
         };
         let tx = &step.tx;
-        if self.check_native_links(tx).is_err() || tx.apply(&mut self.model).is_err() {
+        if self.check_native_links(tx).is_err() {
             return false;
         }
+        tx.apply(&mut self.model)
+            .expect("redoing an undone transaction cannot fail");
         let step = self.redo.pop().unwrap();
         self.undo.push(step);
         true

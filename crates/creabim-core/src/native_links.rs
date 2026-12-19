@@ -1,7 +1,7 @@
 //! Per-source identities for read-only native project links.
 use crate::{Element, ElementId, ElementKind};
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NativeLink {
@@ -23,32 +23,6 @@ pub struct NativeLink {
 
 fn initially_loaded() -> bool {
     true
-}
-
-struct SourceIds {
-    link: ElementId,
-    levels: HashMap<ElementId, ElementId>,
-}
-
-thread_local! {
-    static SOURCE: RefCell<Option<SourceIds>> = const { RefCell::new(None) };
-}
-
-/// Scope UUID translation to the source's typed ElementId fields. A UUID in
-/// a name, note, material parameter or IFC source string stays unchanged.
-pub fn with_source_ids<T>(
-    link: ElementId,
-    levels: HashMap<ElementId, ElementId>,
-    read: impl FnOnce() -> T,
-) -> T {
-    struct Restore(Option<SourceIds>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SOURCE.with(|slot| slot.replace(self.0.take()));
-        }
-    }
-    let _restore = Restore(SOURCE.with(|slot| slot.replace(Some(SourceIds { link, levels }))));
-    read()
 }
 
 /// Local floor corresponding to a source floor, for both projection and
@@ -96,13 +70,167 @@ pub fn source_element_id(link: ElementId, projected: ElementId) -> ElementId {
     ))
 }
 
-pub(crate) fn map_read_id(id: ElementId) -> ElementId {
-    SOURCE.with_borrow(|source| match source {
-        Some(source) if id != ElementId::NIL => source
-            .levels
-            .get(&id)
-            .copied()
-            .unwrap_or_else(|| source_element_id(source.link, id)),
-        _ => id,
-    })
+/// Project only a source's model elements. Match every kind explicitly so a
+/// new one cannot silently disappear. UUIDs in names and notes are just text.
+pub fn project_element(
+    mut e: Element,
+    link: ElementId,
+    levels: &HashMap<ElementId, ElementId>,
+) -> Option<Element> {
+    use crate::{parts, ElementKind::*, TypeParams, WallTop};
+    let map = |id: &mut ElementId| {
+        if *id != ElementId::NIL {
+            *id = levels
+                .get(id)
+                .copied()
+                .unwrap_or_else(|| source_element_id(link, *id));
+        }
+    };
+    let optional = |id: &mut Option<ElementId>| id.iter_mut().for_each(map);
+    let top = |top: &mut WallTop| {
+        if let WallTop::UpToLevel { level, .. } = top {
+            map(level);
+        }
+    };
+    match &mut e.kind {
+        View(_) | Sheet(_) | Viewport(_) | Dimension(_) | Tag(_) | Note(_) | TextStyle(_)
+        | SheetTemplate(_) | Guide(_) | Units(_) | Project(_) | Reference(_) | PaperMark(_)
+        | MarkRules(_) | StylePack(_) | CropBox(_) | Detail(_) => return None,
+        Level(_) if levels.contains_key(&e.id) => return None,
+        Level(_) | GridGroup(_) | Material(_) => {}
+        Grid(g) => {
+            optional(&mut g.group);
+            g.levels.iter_mut().for_each(map);
+        }
+        Wall(w) => {
+            map(&mut w.level);
+            optional(&mut w.material);
+            optional(&mut w.assembly);
+            top(&mut w.top);
+            w.attach_top.iter_mut().for_each(map);
+        }
+        Slab(s) => {
+            map(&mut s.level);
+            optional(&mut s.material);
+            optional(&mut s.assembly);
+        }
+        Opening(o) => {
+            map(&mut o.host);
+            optional(&mut o.material);
+        }
+        FreeMesh(m) => {
+            optional(&mut m.level);
+            optional(&mut m.material);
+        }
+        Sketch(s) => optional(&mut s.level),
+        Cut(c) => {
+            map(&mut c.target);
+            map(&mut c.cutter);
+        }
+        Column(c) => {
+            map(&mut c.level);
+            optional(&mut c.material);
+            top(&mut c.top);
+        }
+        Beam(b) => {
+            map(&mut b.level);
+            optional(&mut b.material);
+        }
+        Roof(r) => {
+            map(&mut r.level);
+            optional(&mut r.material);
+            optional(&mut r.assembly);
+        }
+        Stair(s) => {
+            map(&mut s.level);
+            optional(&mut s.material);
+            optional(&mut s.typical);
+            let finish = |f: &mut crate::members::StairFinish| {
+                optional(&mut f.tread_material);
+                optional(&mut f.riser_material);
+            };
+            finish(&mut s.finish);
+            if let Some(saved) = &mut s.as_steps {
+                finish(&mut saved.finish);
+            }
+        }
+        Railing(r) => {
+            map(&mut r.level);
+            optional(&mut r.material);
+            if let Some(stair) = &mut r.stair {
+                map(&mut stair.stair);
+            }
+        }
+        Assembly(a) => {
+            for layer in &mut a.layers {
+                optional(&mut layer.material);
+            }
+        }
+        ElementType(t) => match &mut t.params {
+            TypeParams::Wall(w) => {
+                optional(&mut w.material);
+                optional(&mut w.assembly);
+            }
+            TypeParams::Slab(s) | TypeParams::Roof(s) => {
+                optional(&mut s.material);
+                optional(&mut s.assembly);
+            }
+            TypeParams::Door(o) | TypeParams::Window(o) => optional(&mut o.material),
+            TypeParams::Column(c) => optional(&mut c.material),
+            TypeParams::Beam(b) => optional(&mut b.material),
+            TypeParams::Footing(f) => optional(&mut f.material),
+            TypeParams::Object(o) => {
+                for p in &mut o.parts {
+                    optional(&mut p.material);
+                }
+            }
+        },
+        Shaft(s) => {
+            map(&mut s.level);
+            optional(&mut s.top_level);
+            optional(&mut s.stair);
+        }
+        Object(o) => map(&mut o.level),
+        Footing(f) => {
+            map(&mut f.level);
+            optional(&mut f.material);
+            optional(&mut f.host);
+        }
+        Part(p) => {
+            map(&mut p.level);
+            optional(&mut p.material);
+            if let parts::Form::Sweep {
+                path: parts::Path::Wall { wall, .. },
+                ..
+            } = &mut p.form
+            {
+                map(wall);
+            }
+        }
+        Site(s) => {
+            map(&mut s.level);
+            optional(&mut s.material);
+            if let crate::SiteForm::Pad { walls, .. } = &mut s.form {
+                for (_, wall) in walls {
+                    map(wall);
+                }
+            }
+        }
+        Room(r) => map(&mut r.level),
+        RoomSeparator(s) => map(&mut s.level),
+        Ceiling(c) => {
+            map(&mut c.level);
+            optional(&mut c.material);
+            optional(&mut c.room);
+        }
+        Join(j) => {
+            map(&mut j.a);
+            map(&mut j.b);
+        }
+    }
+    map(&mut e.id);
+    if let Some(t) = &mut e.of_type {
+        map(&mut t.id);
+    }
+    Some(e)
 }

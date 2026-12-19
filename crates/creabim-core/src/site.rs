@@ -2061,7 +2061,7 @@ pub const GROUND_OBJECTS_MOST: usize = 40;
 /// None when no terrain holds any. Committed on opening, it is one step.
 pub fn earlier_pads(model: &Model) -> Option<crate::Transaction> {
     let mut tx = crate::Transaction::new("Convert earlier site data");
-    for e in model.iter() {
+    for e in model.local_elements() {
         let crate::ElementKind::Site(site) = &e.kind else {
             continue;
         };

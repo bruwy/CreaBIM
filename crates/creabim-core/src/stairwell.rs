@@ -491,7 +491,7 @@ pub fn cut_well(model: &Model, id: ElementId, clearance: f64) -> Result<Transact
 /// is sound (MU102).
 pub fn mend_wells(model: &Model) -> Option<Transaction> {
     let mut out = Transaction::new("Stair wells recut");
-    for e in model.iter() {
+    for e in model.local_elements() {
         let ElementKind::Shaft(sh) = &e.kind else {
             continue;
         };

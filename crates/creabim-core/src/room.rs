@@ -319,7 +319,7 @@ pub fn ceiling_tags_missing(
         if !vw.ceiling_plan || view.is_some_and(|only| only != v.id) {
             continue;
         }
-        for c in model.iter() {
+        for c in model.local_elements() {
             let ElementKind::Ceiling(cl) = &c.kind else {
                 continue;
             };

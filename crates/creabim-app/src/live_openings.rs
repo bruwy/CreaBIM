@@ -40,6 +40,11 @@ struct SizedOpeningRequest {
 #[serde(deny_unknown_fields)]
 struct OpeningEdit {
     element_id: ElementId,
+    offset: Option<f64>,
+    center: Option<f64>,
+    width: Option<f64>,
+    height: Option<f64>,
+    sill: Option<f64>,
     material_id: Option<ElementId>,
     #[serde(default)]
     clear_material: bool,
@@ -51,7 +56,114 @@ struct OpeningEdit {
     panes_up: Option<u32>,
 }
 
+fn check_opening_overlap(
+    doc: &creabim_core::Document,
+    opening: &Opening,
+    editing: Option<ElementId>,
+) -> Result<(), String> {
+    let model = doc.model();
+    let option = match editing {
+        Some(id) => model.get(id).and_then(|e| e.phase.option),
+        None => doc.working_option(),
+    };
+    let list = phases::list(model);
+    let at = phases::stands_at(list, doc.working_phase());
+    for e in model.iter() {
+        let ElementKind::Opening(other) = &e.kind else {
+            continue;
+        };
+        if Some(e.id) == editing || !live_edit::openings_overlap(opening, other) {
+            continue;
+        }
+        // Only sibling options are mutually exclusive. Shared work and
+        // answers to independent questions can coexist.
+        let separate = option.zip(e.phase.option).is_some_and(|(a, b)| {
+            a != b
+                && phases::option(model, a)
+                    .is_some_and(|(q, _)| q.options.iter().any(|o| o.id == b))
+        });
+        let gone = e.phase.gone.and_then(|id| phases::position(list, id));
+        let removed_here = e.phase.gone_option.is_none() || e.phase.gone_option == option;
+        if separate || (removed_here && gone.is_some_and(|i| i <= at)) {
+            continue;
+        }
+        return Err("Opening overlaps an existing opening in this wall".into());
+    }
+    Ok(())
+}
+
 impl OpeningEdit {
+    fn apply_geometry(
+        &self,
+        doc: &creabim_core::Document,
+        old: &Opening,
+        opening: &mut Opening,
+    ) -> Result<(), String> {
+        if [self.offset, self.center, self.width, self.height, self.sill]
+            .iter()
+            .all(Option::is_none)
+        {
+            if opening.kind == OpeningKind::Hole {
+                return Err("Specify a position or size for the wall opening".into());
+            }
+            return Ok(());
+        }
+        let model = doc.model();
+        let Some(ElementKind::Wall(wall)) = model.get(opening.host).map(|e| &e.kind) else {
+            return Err("Choose a wall-hosted opening".into());
+        };
+        if opening.roof_at.is_some() || opening.arrangement.is_some() || !wall.attach_top.is_empty()
+        {
+            return Err("Choose a standalone opening in a wall without a top attachment".into());
+        }
+        opening.width = self.width.unwrap_or(old.width);
+        opening.height = self.height.unwrap_or(opening.height);
+        opening.sill = self.sill.unwrap_or(opening.sill);
+        let height = walls::constrained_height(model, wall).unwrap_or(wall.height);
+        if opening.width <= 0.0
+            || opening.height <= 0.0
+            || opening.sill < 0.0
+            || opening.sill + opening.height > height + 1e-9
+        {
+            return Err(
+                "Opening dimensions must be positive and fit within the wall height".into(),
+            );
+        }
+        let (lo, hi) = walls::clear_span(model, opening.host);
+        if opening.width > hi - lo + 1e-9 {
+            return Err("The opening is wider than the clear wall span".into());
+        }
+        match (self.offset, self.center) {
+            (Some(_), Some(_)) => return Err("Choose either offset or center".into()),
+            (Some(offset), _) => opening.offset = offset,
+            (_, Some(center)) => opening.offset = center - opening.width / 2.0,
+            _ if opening.width != old.width => {
+                // A tight fit leaves no room to slide, even with rounding at the jambs.
+                if hi - opening.width <= lo {
+                    opening.offset = lo;
+                } else {
+                    walls::widen_in_place(model, old.width, opening);
+                }
+            }
+            _ => {}
+        }
+        if opening.offset < 0.0
+            || opening.offset < lo - 1e-9
+            || opening.offset + opening.width > hi + 1e-9
+        {
+            return Err("The opening must fit within the clear wall span".into());
+        }
+        check_opening_overlap(doc, opening, Some(self.element_id))?;
+        if !wall.is_arc() && (opening.offset != old.offset || opening.width != old.width) {
+            if let Some(id) = walls::opening_crosses_join(model, self.element_id, opening) {
+                if walls::opening_crosses_join(model, self.element_id, old) != Some(id) {
+                    return Err("Opening would run into another wall at a join".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn apply_details(&self, model: &Model, opening: &mut Opening) -> Result<(), String> {
         if let Some(id) = self.material_id {
             if self.clear_material {
@@ -163,6 +275,10 @@ type Operation = fn(&mut CreaBimApp, Value) -> Result<ElementId, String>;
 
 pub(super) fn operation(command: &str) -> Option<Operation> {
     Some(match command {
+        "update_wall" => |app, args| live_edit::update_wall(&mut app.doc, args),
+        "update_opening" => {
+            |app, args| app.update_live_opening(args, OpeningKind::Hole, "Edit wall opening")
+        }
         "create_slab" => |app, args| {
             app.live_create_slab(serde_json::from_value(args).map_err(|e| e.to_string())?)
         },
@@ -263,30 +379,7 @@ impl CreaBimApp {
             if !opening.sill.is_finite() || opening.sill + opening.height > wall_height + 1e-9 {
                 return Err("The opening must fit within its wall".into());
             }
-            let option = self.doc.working_option();
-            let list = phases::list(model);
-            let at = phases::stands_at(list, self.doc.working_phase());
-            for e in model.iter() {
-                let ElementKind::Opening(other) = &e.kind else {
-                    continue;
-                };
-                if !live_edit::openings_overlap(opening, other) {
-                    continue;
-                }
-                // Only sibling options are mutually exclusive. Shared work and
-                // answers to independent questions can coexist.
-                let separate = option.zip(e.phase.option).is_some_and(|(a, b)| {
-                    a != b
-                        && phases::option(model, a)
-                            .is_some_and(|(q, _)| q.options.iter().any(|o| o.id == b))
-                });
-                let gone = e.phase.gone.and_then(|id| phases::position(list, id));
-                let removed_here = e.phase.gone_option.is_none() || e.phase.gone_option == option;
-                if separate || (removed_here && gone.is_some_and(|i| i <= at)) {
-                    continue;
-                }
-                return Err("Opening overlaps an existing opening in this wall".into());
-            }
+            check_opening_overlap(&self.doc, opening, None)?;
         }
         let id = element.id;
         self.doc
@@ -314,6 +407,10 @@ impl CreaBimApp {
         }
         let mut updated = opening.clone();
         edit.apply_details(model, &mut updated)?;
+        if kind == OpeningKind::Hole && &updated != opening {
+            return Err("A bare opening has no door or window details".into());
+        }
+        edit.apply_geometry(&self.doc, opening, &mut updated)?;
         self.doc
             .edit(edit.element_id, label, |e| {
                 e.kind = ElementKind::Opening(updated)
@@ -527,6 +624,222 @@ mod tests {
             .unwrap_or_else(|error| panic!("{command}: {error}"));
         assert_eq!(app.doc.undo_steps().len(), before + 1, "{command}");
         serde_json::from_value(reply["element"].clone()).unwrap()
+    }
+
+    fn named(app: &CreaBimApp, name: &str) -> ElementId {
+        app.doc.model().iter().find(|e| e.name == name).unwrap().id
+    }
+
+    fn reject(app: &mut CreaBimApp, command: &str, args: Value, reason: &str) {
+        let id = app.live_document_id.clone();
+        let revision = app.doc.model().revision();
+        let steps = app.doc.undo_steps().len();
+        let err = app
+            .live_command(command, args, Some(&id), Some(revision))
+            .unwrap_err();
+        assert!(err.contains(reason), "{err}");
+        assert_eq!(app.doc.model().revision(), revision);
+        assert_eq!(app.doc.undo_steps().len(), steps);
+    }
+
+    #[test]
+    fn wall_edits_check_joined_walls_and_undo_together() {
+        let mut app = test_app();
+        let wall = named(&app, "GF Wall 1");
+        let joined = named(&app, "GF Wall 2");
+        let before = app.doc.model().clone();
+        // The first cut would lose the front window. The second leaves the return
+        // wall too short for its own window.
+        for end in [[7., 0.], [10., 5.]] {
+            reject(
+                &mut app,
+                "update_wall",
+                json!({"element_id": wall, "end":end}),
+                "opening",
+            );
+        }
+        reject(
+            &mut app,
+            "update_wall",
+            json!({"element_id":wall, "height":2.0}),
+            "opening",
+        );
+        reject(
+            &mut app,
+            "update_wall",
+            json!({"element_id":wall, "end":[0.,0.]}),
+            "endpoints",
+        );
+        assert_eq!(app.doc.model(), &before);
+        edit(
+            &mut app,
+            "update_wall",
+            json!({"element_id":wall, "end":[11.,0.]}),
+        );
+        assert!(matches!(&app.doc.model().get(joined).unwrap().kind,
+            ElementKind::Wall(w) if w.start == DVec2::new(11., 0.)));
+        assert!(app.doc.undo());
+        assert_eq!(app.doc.model(), &before);
+    }
+
+    #[test]
+    fn wall_keeps_its_location_line_and_top_level() {
+        use creabim_core::WallTop;
+        let mut app = test_app();
+        let level = named(&app, "Ground Floor");
+        let top = named(&app, "First Floor");
+        let wall = edit(
+            &mut app,
+            "create_wall",
+            json!({"level_id":level,
+            "start":[80.,0.], "end":[84.,0.], "location":"ExteriorFace", "thickness":0.2}),
+        );
+        app.doc
+            .edit(wall.id, "Set top", |e| {
+                if let ElementKind::Wall(w) = &mut e.kind {
+                    w.top = WallTop::UpToLevel {
+                        level: top,
+                        offset: 0.,
+                    };
+                }
+            })
+            .unwrap();
+        reject(
+            &mut app,
+            "update_wall",
+            json!({"element_id":wall.id, "base_offset":4.}),
+            "high",
+        );
+        reject(
+            &mut app,
+            "update_wall",
+            json!({"element_id":wall.id, "height":0.04}),
+            "high",
+        );
+        let result = edit(
+            &mut app,
+            "update_wall",
+            json!({"element_id":wall.id,
+            "end":[86.,1.],"base_offset":0.1,"height":3.1,"thickness":0.3}),
+        );
+        let ElementKind::Wall(w) = result.kind else {
+            panic!()
+        };
+        let (a, b) = walls::location_line(app.doc.model(), &w);
+        assert!(a.distance(DVec2::new(80., 0.)) < 1e-9 && b.distance(DVec2::new(86., 1.)) < 1e-9);
+        assert_eq!(w.thickness, 0.3);
+        assert!(
+            matches!(w.top, WallTop::UpToLevel {level,offset} if level==top && (offset-0.2).abs()<1e-9)
+        );
+        app.load_model(creabim_core::sample::layered_house());
+        let layered = named(&app, "GF Wall 1");
+        reject(
+            &mut app,
+            "update_wall",
+            json!({"element_id":layered, "thickness":0.2}),
+            "assembly",
+        );
+    }
+
+    #[test]
+    fn opening_edits_preserve_types_and_reject_invalid_combined_changes() {
+        let mut app = test_app();
+        app.load_model(creabim_core::sample::typed_house());
+        let id = named(&app, "Front Door");
+        let old = app.doc.model().get(id).unwrap().clone();
+        for (args, reason) in [
+            (
+                json!({"element_id":id,"offset":6.6,"flip_hand":true}),
+                "overlap",
+            ),
+            (json!({"element_id":id,"offset":0.1,"center":3.}), "either"),
+            (json!({"element_id":id,"offset":-1.}), "span"),
+            (json!({"element_id":id,"width":0.}), "positive"),
+            (json!({"element_id":id,"sill":2.}), "height"),
+            (json!({"element_id":id,"center":5.8,"width":0.6}), "join"),
+        ] {
+            reject(&mut app, "update_door", args, reason);
+        }
+        assert_eq!(app.doc.model().get(id), Some(&old));
+        let door = edit(
+            &mut app,
+            "update_door",
+            json!({"element_id":id,
+            "width":1., "center":2.5, "height":2., "sill":0.1, "flip_hand":true}),
+        );
+        assert_eq!(door.id, id);
+        let ty = door.of_type.unwrap();
+        assert_eq!(ty.id, old.of_type.as_ref().unwrap().id);
+        assert!(ty.overrides.contains(&creabim_core::types::Param::Width));
+        assert!(matches!(door.kind, ElementKind::Opening(o)
+            if o.offset==2. && o.sill==0.1 && o.height==2. && o.flip_hand));
+        assert!(app.doc.undo());
+        assert_eq!(app.doc.model().get(id), Some(&old));
+
+        let hole = named(&app, "GF Duct Opening");
+        reject(
+            &mut app,
+            "update_window",
+            json!({"element_id":hole,"width":0.5}),
+            "kind",
+        );
+        let bare = edit(
+            &mut app,
+            "update_opening",
+            json!({"element_id":hole,"width":0.4}),
+        );
+        assert!(matches!(bare.kind, ElementKind::Opening(o)
+            if o.kind == OpeningKind::Hole && (o.offset - 4.5).abs()<1e-9));
+    }
+
+    #[test]
+    fn opening_edits_ignore_only_mutually_exclusive_alternatives() {
+        let mut app = test_app();
+        app.doc
+            .commit(phases::start(app.doc.model(), true).unwrap())
+            .unwrap();
+        let (tx, [a, b]) = phases::add_question(app.doc.model(), "Facade").unwrap();
+        app.doc.commit(tx).unwrap();
+        let door = named(&app, "Front Door");
+        let window = named(&app, "GF Window 1.2");
+        for (id, option) in [(window, a), (door, b)] {
+            app.doc
+                .commit(phases::move_to_option(app.doc.model(), &[id], Some(option)))
+                .unwrap();
+        }
+        app.placement = super::super::PlanPlacement::Hidden;
+        app.set_option(super::super::PhaseOf::Window3d, b, true);
+        let args = json!({"element_id":door, "offset":6.6});
+        edit(&mut app, "update_door", args.clone());
+        assert!(app.doc.undo());
+        app.doc
+            .commit(phases::move_to_option(app.doc.model(), &[window], Some(b)))
+            .unwrap();
+        reject(&mut app, "update_door", args, "overlap");
+    }
+
+    #[test]
+    fn repeated_edits_skip_the_previous_phases_door() {
+        let mut app = test_app();
+        app.doc
+            .commit(phases::start(app.doc.model(), true).unwrap())
+            .unwrap();
+        app.placement = super::super::PlanPlacement::Hidden;
+        app.alter_existing = true;
+        let door = named(&app, "Front Door");
+        for offset in [2.0, 2.1] {
+            let edited = edit(
+                &mut app,
+                "update_door",
+                json!({"element_id":door,"offset":offset}),
+            );
+            assert_eq!(edited.phase.built, Some(3));
+        }
+        assert!(app
+            .doc
+            .model()
+            .iter()
+            .any(|e| e.name == "Front Door" && e.phase.gone == Some(2)));
     }
 
     #[test]

@@ -27,16 +27,26 @@ class LiveOpeningsTest(unittest.IsolatedAsyncioTestCase):
         sized = {'wall_id': 'host', 'name': 'Opening', 'offset': 1., 'width': 1.,
                  'height': 1., 'sill': 1.}
         cases = (
+            ('update_wall', 'update_wall', edit,
+             {'element_id': 'host', 'start': [0., 0.], 'end': [6., 0.], 'height': 3.2,
+              'base_offset': -0.1, 'thickness': 0.25}),
+            ('update_opening', 'update_opening', edit,
+             {'element_id': 'hole', 'width': 0.45, 'height': 0.35, 'sill': 1.7, 'offset': 0.}),
             ('create_door', 'create_door', edit, typed),
             ('create_door', 'create_door', edit, {**sized, 'sill': 0.}),
             ('update_door', 'update_door', edit,
              {'element_id': 'door', 'frame_width': 0.08, 'frame_depth': 0.15,
               'flip_hand': False, 'flip_facing': True, 'clear_material': True}),
+            ('update_door', 'update_door', edit,
+             {'element_id': 'door', 'width': 0.9, 'height': 2.1, 'sill': 0., 'center': 2.,
+              'flip_hand': True}),
             ('create_window', 'create_window', edit, typed),
             ('create_window', 'create_window', edit, sized),
             ('update_window', 'update_window', edit,
              {'element_id': 'window', 'frame_width': 0.05, 'frame_depth': 0.09,
               'panes_across': 3, 'panes_up': 2, 'flip_facing': False}),
+            ('update_window', 'update_window', edit,
+             {'element_id': 'window', 'offset': 3., 'sill': 0.95, 'width': 1.4, 'height': 1.2}),
             ('create_slab', 'create_slab', edit, {**slab, 'name': 'Slab', 'thickness': 0.15}),
             ('create_slab', 'create_slab', edit, slab),
             ('update_slab', 'update_slab', edit, {'element_id': 'slab', 'top_offset': 0.12}),
@@ -63,7 +73,7 @@ class LiveOpeningsTest(unittest.IsolatedAsyncioTestCase):
                     await client.initialize()
                     tools = {tool.name: tool for tool in (await client.list_tools()).tools}
                     own_names = {f'live_{tool}' for tool, _, _, _ in cases}
-                    self.assertEqual(len(own_names), 10)
+                    self.assertEqual(len(own_names), 12)
                     self.assertTrue(own_names <= tools.keys())
                     for tool, command, identifiers, args in cases:
                         with self.subTest(tool=tool, args=args):

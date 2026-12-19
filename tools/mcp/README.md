@@ -87,10 +87,20 @@ Use IDs from `live_inspect` and the latest revision for each edit. Live edits us
 
 The wall uses the application's native editing and undo history. Save in CreaBIM before opening or creating another project. If the document changes, inspect again before editing. A stale revision is rejected. If a connection fails after sending a command, check the model in the app before retrying because the edit may already have completed.
 
+### Edit walls and openings
+
+Pass `document_id`, `expected_revision` and `element_id` to each update. All lengths are in metres. One edit and its effects on joined elements undo together.
+
+- `live_update_wall` edits a straight wall. Set either or both XY endpoints (`start`, `end`) on the wall's location line, as when drawing it. The stored coordinates in `element.kind.Wall` describe the centreline. Joined walls can follow. Openings in the edited wall keep their offsets from its start.
+- Set `base_offset` relative to the level and `height` above the base. If the top is tied to a level, setting the height changes the top offset and keeps the constraint. Set `thickness` only for walls without a layered assembly. Curtain walls, curved walls and walls with attached tops are outside this tool's scope.
+- Use `live_update_opening` for a bare wall opening (`Hole`), `live_update_door` for a door and `live_update_window` for a window. Each accepts `width`, `height` and `sill` above the wall base. For position, give either `offset` to the near edge or `center` to the midpoint, measured from the wall start. A width change alone follows the native rule, keeping the centre or the jamb near a wall end where possible.
+
+For example, to make a door 900 mm wide and centre it 2 m along its wall, pass `width=0.9` and `center=2` together. You can change the frame or swing in the same call. Geometry edits require a standalone wall opening and a host without top attachments. An invalid position or overlap rejects the whole edit.
+
 ### Doors, windows, slabs, stairs and railings
 
 - `live_create_door` and `live_create_window` take a host `wall_id`. Choose a door or window type from `live_inspect` and pass the center measured from the wall start. For explicit dimensions, pass `name`, `offset` to the near edge from the wall start, `width`, `height` and `sill`.
-- `live_update_door` and `live_update_window` edit material, frame and orientation settings. Windows also support editing the pane grid.
+- `live_update_door` and `live_update_window` also edit material, frame and orientation settings. Windows also support editing the pane grid.
 - `live_create_slab` takes a level and an XY boundary, with optional name and thickness. `live_update_slab` sets thickness or top offset.
 - `live_create_stair` takes a level, starting point and direction point. `live_update_stair` sets a straight stair's width.
 - `live_create_railing` takes a level and an XY path. `live_update_railing` sets the height.

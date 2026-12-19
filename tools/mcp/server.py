@@ -268,6 +268,34 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
                                        'location': location}.items() if v is not None})
         return live_call('create_wall', args, document_id, expected_revision)
 
+    @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
+    def live_update_wall(document_id: str, expected_revision: int, element_id: str,
+                         start: list[float] | None = None, end: list[float] | None = None,
+                         height: float | None = None, base_offset: float | None = None,
+                         thickness: float | None = None) -> dict[str, Any]:
+        """Edit a straight wall in metres. Use XY endpoints on its location line.
+
+        Joined walls can follow. Base offset is relative to the level. Height preserves
+        a top level constraint. Layered walls keep their assembly thickness.
+        """
+        args = _supplied(element_id=element_id, start=start, end=end, height=height,
+                         base_offset=base_offset, thickness=thickness)
+        return live_call('update_wall', args, document_id, expected_revision)
+
+    @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
+    def live_update_opening(document_id: str, expected_revision: int, element_id: str,
+                            offset: float | None = None, center: float | None = None,
+                            width: float | None = None, height: float | None = None,
+                            sill: float | None = None) -> dict[str, Any]:
+        """Resize or move a bare wall opening (Hole) in metres. Doors and windows have their own tools.
+
+        Measure offset to the near edge or center to the midpoint from the wall start.
+        Sill is measured above the wall base.
+        """
+        args = _supplied(element_id=element_id, offset=offset, center=center,
+                         width=width, height=height, sill=sill)
+        return live_call('update_opening', args, document_id, expected_revision)
+
 
     @mcp.tool(annotations=CREATE, structured_output=True)
     def live_create_door(document_id: str, expected_revision: int, wall_id: str,
@@ -289,16 +317,20 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
                          material_id: str | None = None,
                          clear_material: bool = False, frame_width: float | None = None,
                          frame_depth: float | None = None, flip_hand: bool | None = None,
-                         flip_facing: bool | None = None) -> dict[str, Any]:
-        """Edit a door's material, frame, hinge and swing in place.
+                         flip_facing: bool | None = None, offset: float | None = None,
+                         center: float | None = None, width: float | None = None,
+                         height: float | None = None, sill: float | None = None) -> dict[str, Any]:
+        """Edit a door's position, size, material, frame, hinge and swing in place.
 
-        Frame dimensions are in metres.
+        In metres, measure offset to the near edge or center to the midpoint from the
+        wall start. Sill is measured above the wall base.
         Set flip_hand to hinge at the end jamb and flip_facing to swing to the exterior.
         Both are states. Use clear_material to remove the assigned material.
         """
         args = _supplied(element_id=element_id, material_id=material_id,
                          clear_material=clear_material or None, frame_width=frame_width,
-                         frame_depth=frame_depth, flip_hand=flip_hand, flip_facing=flip_facing)
+                         frame_depth=frame_depth, flip_hand=flip_hand, flip_facing=flip_facing,
+                         offset=offset, center=center, width=width, height=height, sill=sill)
         return live_call('update_door', args, document_id, expected_revision)
 
 
@@ -322,16 +354,21 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
                            material_id: str | None = None, clear_material: bool = False,
                            frame_width: float | None = None, frame_depth: float | None = None,
                            panes_across: int | None = None, panes_up: int | None = None,
-                           flip_facing: bool | None = None) -> dict[str, Any]:
-        """Edit a window's material, frame, pane grid and inside/outside orientation.
+                           flip_facing: bool | None = None, offset: float | None = None,
+                           center: float | None = None, width: float | None = None,
+                           height: float | None = None, sill: float | None = None) -> dict[str, Any]:
+        """Edit a window's position, size, material, frame, pane grid and orientation.
 
-        Frame dimensions are in metres. Use 1 to 12 panes per direction.
+        For wall windows, measure offset to the near edge or center to the midpoint from
+        the wall start. Sill is measured above the wall base. All lengths are in metres.
+        Use 1 to 12 panes per direction.
         Set flip_facing to true for inside or false for outside.
         """
         args = _supplied(element_id=element_id, material_id=material_id,
                          clear_material=clear_material or None, frame_width=frame_width,
                          frame_depth=frame_depth, panes_across=panes_across, panes_up=panes_up,
-                         flip_facing=flip_facing)
+                         flip_facing=flip_facing, offset=offset, center=center,
+                         width=width, height=height, sill=sill)
         return live_call('update_window', args, document_id, expected_revision)
 
 

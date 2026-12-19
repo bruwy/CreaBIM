@@ -1,7 +1,8 @@
 //! Live MCP element discovery and undoable edits.
 
 use creabim_core::{
-    phases, Document, Element, ElementId, ElementKind, Op, Opening, Profile, Transaction, Xform,
+    phases, walls, Document, Element, ElementId, ElementKind, Op, Opening, Profile, Transaction,
+    WallTop, Xform,
 };
 use glam::{DVec2, DVec3};
 use serde::de::DeserializeOwned;
@@ -235,70 +236,7 @@ pub(super) fn execute(doc: &mut Document, command: &str, args: Value) -> Result<
                     check_rigid_outline(old_hole, new_hole)?;
                 }
             }
-            let mut changed = vec![after];
-            let following = creabim_core::joins::follow(doc.model(), &mut changed);
-            let mut tx = Transaction::new("Move element (MCP)");
-            if before != changed[0] {
-                tx = tx.replace(before, changed.remove(0));
-            }
-            for (old, new) in following {
-                tx = tx.replace(old, new);
-            }
-            if tx.ops.is_empty() {
-                return Err("Move would not change the element".into());
-            }
-            for op in &tx.ops {
-                if let Op::Replace { after, .. } = op {
-                    check_geometry(doc, after)?;
-                }
-            }
-            let replacement = |id| {
-                tx.ops.iter().find_map(|op| match op {
-                    Op::Replace { after, .. } if after.id == id => Some(after),
-                    _ => None,
-                })
-            };
-            let mut openings: std::collections::HashMap<ElementId, Vec<(&Opening, &Opening)>> =
-                std::collections::HashMap::new();
-            for original in doc.model().iter() {
-                let ElementKind::Opening(previous) = &original.kind else {
-                    continue;
-                };
-                let current = replacement(original.id).unwrap_or(original);
-                let ElementKind::Opening(opening) = &current.kind else {
-                    continue;
-                };
-                let Some(host) = replacement(opening.host) else {
-                    continue;
-                };
-                let ElementKind::Wall(wall) = &host.kind else {
-                    continue;
-                };
-                if opening.offset + opening.width > wall.length() + 1e-9
-                    || opening.sill + opening.height
-                        > creabim_core::walls::constrained_height(doc.model(), wall)
-                            .unwrap_or(wall.height)
-                            + 1e-9
-                {
-                    return Err("Move would place an existing opening outside its host wall".into());
-                }
-                openings
-                    .entry(opening.host)
-                    .or_default()
-                    .push((previous, opening));
-            }
-            for group in openings.values() {
-                for i in 0..group.len() {
-                    for j in i + 1..group.len() {
-                        if !openings_overlap(group[i].0, group[j].0)
-                            && openings_overlap(group[i].1, group[j].1)
-                        {
-                            return Err("Move would cause existing openings to overlap".into());
-                        }
-                    }
-                }
-            }
-            doc.commit(tx).map_err(|e| e.to_string())?;
+            commit_geometry(doc, before, after, GeometryEdit::Move)?;
             let e = doc
                 .model()
                 .get(a.element_id)
@@ -356,6 +294,188 @@ pub(super) fn execute(doc: &mut Document, command: &str, args: Value) -> Result<
         }
         _ => Err("Unknown live MCP command".into()),
     }
+}
+
+enum GeometryEdit {
+    Move,
+    Wall { endpoints: bool },
+}
+
+// Follow joins and check the affected walls and openings before committing one undo step.
+fn commit_geometry(
+    doc: &mut Document,
+    before: Element,
+    mut after: Element,
+    edit: GeometryEdit,
+) -> Result<(), String> {
+    let (label, follow) = match edit {
+        GeometryEdit::Move => ("Move element (MCP)", true),
+        GeometryEdit::Wall { endpoints } => ("Edit wall", endpoints),
+    };
+    let following = if follow {
+        creabim_core::joins::follow(doc.model(), std::slice::from_mut(&mut after))
+    } else {
+        Vec::new()
+    };
+    let mut tx = Transaction::new(label);
+    if before != after {
+        tx = tx.replace(before, after);
+    }
+    for (old, new) in following {
+        tx = tx.replace(old, new);
+    }
+    if tx.ops.is_empty() {
+        return Err(match edit {
+            GeometryEdit::Move => "Move would not change the element",
+            GeometryEdit::Wall { .. } => "Edit would not change the element",
+        }
+        .into());
+    }
+    for op in &tx.ops {
+        if let Op::Replace { after, .. } = op {
+            check_geometry(doc, after)?;
+        }
+    }
+    let replacement = |id| {
+        tx.ops.iter().find_map(|op| match op {
+            Op::Replace { after, .. } if after.id == id => Some(after),
+            _ => None,
+        })
+    };
+    let mut openings: std::collections::HashMap<ElementId, Vec<(&Opening, &Opening)>> =
+        std::collections::HashMap::new();
+    for original in doc.model().iter() {
+        let ElementKind::Opening(previous) = &original.kind else {
+            continue;
+        };
+        let current = replacement(original.id).unwrap_or(original);
+        let ElementKind::Opening(opening) = &current.kind else {
+            continue;
+        };
+        let Some(host) = replacement(opening.host) else {
+            continue;
+        };
+        let ElementKind::Wall(wall) = &host.kind else {
+            continue;
+        };
+        if opening.offset + opening.width > wall.length() + 1e-9
+            || opening.sill + opening.height
+                > creabim_core::walls::constrained_height(doc.model(), wall).unwrap_or(wall.height)
+                    + 1e-9
+        {
+            return Err(match edit {
+                GeometryEdit::Move => "Move would place an existing opening outside its host wall",
+                GeometryEdit::Wall { .. } => {
+                    "Edit would place an existing opening outside its host wall"
+                }
+            }
+            .into());
+        }
+        openings
+            .entry(opening.host)
+            .or_default()
+            .push((previous, opening));
+    }
+    for group in openings.values() {
+        for i in 0..group.len() {
+            for j in i + 1..group.len() {
+                if !openings_overlap(group[i].0, group[j].0)
+                    && openings_overlap(group[i].1, group[j].1)
+                {
+                    return Err(match edit {
+                        GeometryEdit::Move => "Move would cause existing openings to overlap",
+                        GeometryEdit::Wall { .. } => {
+                            "Edit would cause existing openings to overlap"
+                        }
+                    }
+                    .into());
+                }
+            }
+        }
+    }
+    doc.commit(tx).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WallEdit {
+    element_id: ElementId,
+    start: Option<DVec2>,
+    end: Option<DVec2>,
+    height: Option<f64>,
+    base_offset: Option<f64>,
+    thickness: Option<f64>,
+}
+
+pub(super) fn update_wall(doc: &mut Document, args: Value) -> Result<ElementId, String> {
+    let edit: WallEdit = parse(args)?;
+    let model = doc.model();
+    let before = model.get(edit.element_id).ok_or("Wall not found")?;
+    let mut after = before.clone();
+    let ElementKind::Wall(w) = &mut after.kind else {
+        return Err("Choose an existing wall".into());
+    };
+    if w.is_arc() || w.curtain.is_some() || !w.attach_top.is_empty() {
+        return Err("Choose a straight, non-curtain wall without a top attachment".into());
+    }
+    let line = walls::location_line(model, w);
+    if let Some(thickness) = edit.thickness {
+        if w.assembly.is_some() {
+            return Err("A layered wall's thickness is set by its assembly".into());
+        }
+        if !(0.0 < thickness && thickness <= 1e9) {
+            return Err("Wall thickness must be positive and within 1e9 m".into());
+        }
+        w.thickness = thickness;
+    }
+    let endpoints = edit.start.is_some() || edit.end.is_some();
+    if endpoints {
+        let (a, b) = (edit.start.unwrap_or(line.0), edit.end.unwrap_or(line.1));
+        if !a.is_finite()
+            || !b.is_finite()
+            || a.abs().max(b.abs()).max_element() > 1e9
+            || a.distance(b) <= 0.05
+        {
+            return Err("Wall endpoints must be within ±1e9 m and more than 0.05 m apart".into());
+        }
+        let axis = (w.start, w.end);
+        walls::set_location_line(model, w, a, b);
+        // With an unchanged axis the document keeps the old location line on a thickness edit.
+        if (w.start, w.end) == axis && walls::location_line(model, w) != line {
+            return Err("Change thickness and move the location line in separate edits".into());
+        }
+    }
+    if let Some(base) = edit.base_offset {
+        if !(-1e9..=1e9).contains(&base) {
+            return Err("Wall base offset must be within ±1e9 m".into());
+        }
+        w.base_offset = base;
+    }
+    let valid_height = |h: f64| {
+        if (walls::MIN_HEIGHT..=1e9).contains(&h) {
+            Ok(())
+        } else {
+            Err("The wall must be at least 0.05 m high and at most 1e9 m high")
+        }
+    };
+    if let Some(height) = edit.height {
+        valid_height(height)?;
+        // As with the top grip, keep the level constraint and change its offset.
+        let top = walls::base_z(model, w) + height;
+        if let WallTop::UpToLevel { level, offset } = &mut w.top {
+            *offset = top
+                - model
+                    .level(*level)
+                    .ok_or("Wall top level not found")?
+                    .elevation;
+        }
+        w.height = height;
+    }
+    let height = walls::constrained_height(model, w).unwrap_or(w.height);
+    valid_height(height)?;
+    commit_geometry(doc, before.clone(), after, GeometryEdit::Wall { endpoints })?;
+    Ok(edit.element_id)
 }
 
 #[cfg(test)]

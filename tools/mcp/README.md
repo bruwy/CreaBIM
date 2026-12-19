@@ -85,6 +85,17 @@ For a spatial search, supply `bounds` as two XYZ corners (minimum and maximum), 
 
 Use IDs from `live_inspect` and the latest revision for each edit. Live edits use the document's undo history. Save in CreaBIM to write edits to disk.
 
+### Catalogue, furniture and fixtures
+
+Use the `document_id` and `revision` from `live_inspect` as `document_id` and `expected_revision` for both calls.
+
+1. Call `live_list_catalogue` with optional `source` (`starter`, `user` or `project`), `category` and `search`. For example, search for `socket` in `Electrical`. The response gives `matched_count` and `items` with a key, name, category, mount, IFC class and predefined type, size (width, depth, height) and default offset. Use `offset` and `limit` to page from zero, 50 items by default and at most 200.
+2. Pass an item's exact `key` to `live_place_object` with a `level_id` and an XY `position` in metres. For example, use `key="starter/socket-single"` and `position=[3, 0.4]`. A type already in the project supplies the dimensions and mounting defaults. One Undo removes the placement and any type or materials added with it.
+
+Position is the middle of the back edge for furniture and the centre for ceiling fixtures. Rotation is in degrees anticlockwise. Wall objects snap to a wall face within 0.6 m and slide clear of openings. Placement fails if there is no space. Set `snap_to_wall=false` for a free placement. The optional placement `offset` is measured up from the level or down from the ceiling in metres. It changes only this instance.
+
+### Saving and retrying edits
+
 The wall uses the application's native editing and undo history. Save in CreaBIM before opening or creating another project. If the document changes, inspect again before editing. A stale revision is rejected. If a connection fails after sending a command, check the model in the app before retrying because the edit may already have completed.
 
 ### Edit walls and openings

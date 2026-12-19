@@ -226,6 +226,35 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
                 if value is not None}
         return live_call('inspect_document', args)
 
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_list_catalogue(document_id: str, expected_revision: int,
+                            search: str | None = None, category: str | None = None,
+                            source: str | None = None, offset: int | None = None,
+                            limit: int | None = None) -> dict[str, Any]:
+        """Find furniture and fixtures in the starter, user or project catalogue.
+
+        Filter by source, category or text in a name, description, key or IFC class.
+        Returns placement keys, mount, width/depth/height and default offset in metres.
+        Pages start at offset 0 and default to 50 items, maximum 200.
+        """
+        args = _supplied(search=search, category=category, source=source, offset=offset, limit=limit)
+        return live_call('list_catalogue', args, document_id, expected_revision)
+
+    @mcp.tool(annotations=CREATE, structured_output=True)
+    def live_place_object(document_id: str, expected_revision: int, level_id: str,
+                          key: str, position: list[float], rotation: float | None = None,
+                          offset: float | None = None, snap_to_wall: bool | None = None) -> dict[str, Any]:
+        """Place a live_list_catalogue item at XY in metres on a level from live_inspect.
+
+        Rotation is anticlockwise in degrees. Wall objects snap within 0.6 m and can
+        slide clear of openings unless snap_to_wall is false. Position is the back
+        midpoint except for ceiling fixtures, which are centred. Offset is measured
+        up from the level or down from the ceiling. Omit it to use the type's height.
+        """
+        args = _supplied(level_id=level_id, key=key, position=position, rotation=rotation,
+                         offset=offset, snap_to_wall=snap_to_wall)
+        return live_call('place_object', args, document_id, expected_revision)
+
     @mcp.tool(annotations=CREATE, structured_output=True)
     def live_create_level(document_id: str, expected_revision: int, name: str,
                           elevation: float, height: float) -> dict[str, Any]:

@@ -1286,7 +1286,18 @@ pub fn place(
     rotation: f64,
 ) -> (Transaction, ElementId) {
     let (tx, type_id) = add_to_model(model, c);
-    let mut tx = tx;
+    place_instance(tx, type_id, c, level, position, rotation)
+}
+
+/// Finish placement with a resolved project type and the chosen instance offset.
+pub fn place_instance(
+    mut tx: Transaction,
+    type_id: ElementId,
+    c: &CatalogueObject,
+    level: ElementId,
+    position: DVec2,
+    rotation: f64,
+) -> (Transaction, ElementId) {
     tx.label = format!("Place {}", c.name);
     let mut e = instance(type_id, &c.name, level, position, rotation);
     if let ElementKind::Object(o) = &mut e.kind {

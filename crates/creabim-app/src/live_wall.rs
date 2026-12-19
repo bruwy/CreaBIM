@@ -7,6 +7,8 @@ use glam::DVec2;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+#[path = "live_checks.rs"]
+mod live_checks;
 #[path = "live_openings.rs"]
 mod live_openings;
 #[path = "live_rooms.rs"]
@@ -145,7 +147,7 @@ impl CreaBimApp {
         };
         let read_only = matches!(
             request.command.as_str(),
-            "inspect_document" | "get_element" | "measure_room"
+            "inspect_document" | "get_element" | "measure_room" | "check_model"
         ) || live_query::handles(&request.command);
         let result = if !read_only && interacting() {
             Err("Finish the current interaction in CreaBIM before editing".into())
@@ -202,9 +204,13 @@ impl CreaBimApp {
             result["revision"] = json!(self.doc.model().revision());
             return Ok(result);
         }
-        if command == "measure_room" {
+        if matches!(command, "measure_room" | "check_model") {
             self.guard_live_revision(document_id, expected_revision)?;
-            let mut result = live_rooms::measure(model, args)?;
+            let mut result = if command == "measure_room" {
+                live_rooms::measure(model, args)?
+            } else {
+                live_edit::check_model(model, args)?
+            };
             result["document_id"] = json!(self.live_document_id);
             result["revision"] = json!(model.revision());
             return Ok(result);
@@ -380,6 +386,63 @@ mod tests {
             assert!(app.doc.undo());
             assert_eq!(app.doc.model().get(wall.id), Some(&wall));
         }
+    }
+
+    #[test]
+    fn live_checks_page_unsaved_issues_without_changing_the_model_or_selection() {
+        let mut app = test_app();
+        let wall = create_live_wall(&mut app).unwrap();
+        let copy = Element::new("Copy", wall.kind);
+        let id = copy.id;
+        app.doc
+            .commit(creabim_core::Transaction::new("Copy").insert(copy))
+            .unwrap();
+        app.selection.only(id);
+        let doc = app.live_document_id.clone();
+        let rev = app.doc.model().revision();
+        let steps = app.doc.undo_steps().len();
+        let mut check = |args| app.live_command("check_model", args, Some(&doc), Some(rev));
+        let all = check(json!({})).unwrap();
+        assert_eq!(all["document_id"], doc);
+        assert_eq!(all["revision"], rev);
+        let issues = all["issues"].as_array().unwrap();
+        assert!(issues.len() >= 2);
+        assert_eq!(all["matched_count"], issues.len());
+        let copies = check(json!({"kind": "stacked_copy"})).unwrap();
+        assert_eq!(
+            copies["issues"],
+            json!([{"kind": "stacked_copy", "element_ids": [id]}])
+        );
+        let overlaps = check(json!({"kind": "overlapping_walls"})).unwrap();
+        assert!(overlaps["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["element_ids"] == json!([wall.id, id])));
+        let clear = check(json!({"kind": "blocked_opening", "limit": 200})).unwrap();
+        assert_eq!(clear["issues"], json!([]));
+        assert_eq!(clear["matched_count"], 0);
+        for (offset, issue) in issues.iter().enumerate() {
+            let page = check(json!({"offset": offset, "limit": 1})).unwrap();
+            assert_eq!(page["matched_count"], all["matched_count"]);
+            assert_eq!(page["issues"], json!([issue]));
+        }
+        for bad in [
+            json!({"kind": "typo"}),
+            json!({"limit": 0}),
+            json!({"limit": 201}),
+            json!({"offset": -1}),
+        ] {
+            assert!(check(bad).is_err());
+        }
+        for (document, revision) in [(doc.as_str(), rev - 1), ("other", rev)] {
+            assert!(app
+                .live_command("check_model", json!({}), Some(document), Some(revision))
+                .is_err());
+        }
+        assert_eq!(app.doc.model().revision(), rev);
+        assert_eq!(app.doc.undo_steps().len(), steps);
+        assert_eq!(app.selection.all(), [id]);
     }
 
     #[test]

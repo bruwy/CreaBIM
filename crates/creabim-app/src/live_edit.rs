@@ -11,6 +11,12 @@ use serde_json::{json, Map, Value};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ChangeArgs {
+    since_revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ElementArgs {
     element_id: ElementId,
 }
@@ -170,6 +176,16 @@ pub(super) fn element_page<'a>(
 
 pub(super) fn execute(doc: &mut Document, command: &str, args: Value) -> Result<Value, String> {
     match command {
+        "get_changes" => {
+            let ChangeArgs { since_revision } = parse(args)?;
+            let Some(ids) = doc.changed_ids_since(since_revision) else {
+                return Ok(json!({"resync_required": true}));
+            };
+            let (changed, deleted): (Vec<_>, Vec<_>) = ids
+                .into_iter()
+                .partition(|&id| doc.model().get(id).is_some());
+            Ok(json!({"resync_required": false, "changed_ids": changed, "deleted_ids": deleted}))
+        }
         "get_element" => {
             let a: ElementArgs = parse(args)?;
             let e = doc.model().get(a.element_id).ok_or("Element not found")?;

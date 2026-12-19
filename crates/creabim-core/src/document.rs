@@ -1,4 +1,5 @@
-use crate::{Element, ElementId, Model, ModelError, Transaction};
+use crate::{Element, ElementId, Model, ModelError, Op, Transaction};
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Identity of one undo step's content. A new id is issued whenever a step is
@@ -51,6 +52,8 @@ pub struct Document {
     alter_existing: bool,
     /// How many elements were altered so, since last asked.
     altered: usize,
+    /// Revisions and touched IDs only. Empty until a reader asks for tracking.
+    changes: VecDeque<(u64, Option<ElementId>)>,
 }
 
 /// Settles what only the geometry can work out after each change, in the
@@ -92,11 +95,7 @@ impl Document {
             model,
             undo: undo.into_iter().map(Step::new).collect(),
             redo: redo.into_iter().map(Step::new).collect(),
-            working: None,
-            working_option: None,
-            hold_shared: false,
-            alter_existing: false,
-            altered: 0,
+            ..Self::default()
         })
     }
 
@@ -108,6 +107,51 @@ impl Document {
 
     pub fn model(&self) -> &Model {
         &self.model
+    }
+
+    /// Start keeping recent changes in memory, independently of the undo stack.
+    pub fn track_changes(&mut self) {
+        let revision = self.model.revision();
+        if self.changes.back().is_none_or(|&(r, _)| r != revision) {
+            self.changes.clear();
+            self.changes.push_back((revision, None));
+        }
+    }
+
+    /// IDs touched since a known revision, including removals. None means the
+    /// reader must refresh, as the baseline is unknown or has fallen out of range.
+    pub fn changed_ids_since(&self, revision: u64) -> Option<BTreeSet<ElementId>> {
+        let at = self.changes.iter().rposition(|&(r, _)| r == revision)?;
+        Some(
+            self.changes
+                .range(at + 1..)
+                .filter_map(|&(_, id)| id)
+                .collect(),
+        )
+    }
+
+    fn record_changes(&mut self, ops: &[Op]) {
+        if self.changes.is_empty() {
+            return;
+        }
+        let revision = self.model.revision();
+        // Keep one baseline plus 4096 changes. Every op of a step shares the
+        // final revision. Evicting part of a step also evicts its baseline.
+        let mut push = |id| {
+            if self.changes.len() == 4097 {
+                self.changes.pop_front();
+            }
+            self.changes.push_back((revision, id));
+        };
+        if ops.is_empty() {
+            push(None); // redraw
+        }
+        for op in ops {
+            let e = match op {
+                Op::Insert(e) | Op::Remove(e) | Op::Replace { after: e, .. } => e,
+            };
+            push(Some(e.id));
+        }
     }
 
     /// The undo stack, oldest first; the next step to undo is last.
@@ -133,9 +177,14 @@ impl Document {
         }
         self.check_held(&tx)?;
         self.apply_settled(&mut tx)?;
+        self.push_step(tx);
+        Ok(())
+    }
+
+    fn push_step(&mut self, tx: Transaction) {
+        self.record_changes(&tx.ops);
         self.undo.push(Step::new(tx));
         self.redo.clear();
-        Ok(())
     }
 
     /// The phase being worked in, which what is added from now on is
@@ -300,6 +349,7 @@ impl Document {
         }
         let mut tx = tx;
         self.apply_settled(&mut tx)?;
+        self.record_changes(&tx.ops);
         let step = self.undo.last_mut().expect("a step to merge into");
         // what each element was before the first edit, and is now
         let mut befores: Vec<Element> = vec![];
@@ -348,6 +398,7 @@ impl Document {
             .inverse()
             .apply(&mut self.model)
             .expect("undoing a committed transaction cannot fail");
+        self.record_changes(&step.tx.ops);
         self.redo.push(step);
         true
     }
@@ -355,6 +406,7 @@ impl Document {
     /// Have everything drawn from the model made again ([`Model::redraw`]).
     pub fn redraw(&mut self) {
         self.model.redraw();
+        self.record_changes(&[]);
     }
 
     /// Take back the last edit for good, without offering it for redo: for
@@ -367,6 +419,7 @@ impl Document {
             .inverse()
             .apply(&mut self.model)
             .expect("undoing a committed transaction cannot fail");
+        self.record_changes(&tx.tx.ops);
         true
     }
 
@@ -377,6 +430,7 @@ impl Document {
         step.tx
             .apply(&mut self.model)
             .expect("redoing an undone transaction cannot fail");
+        self.record_changes(&step.tx.ops);
         self.undo.push(step);
         true
     }

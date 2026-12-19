@@ -127,6 +127,10 @@ Use `live_get_element` to read the current geometry. Supply complete XY lists fo
 
 Limit edits to 1,000 points per railing path or slab outline including holes. Consecutive railing points must be at least 0.05 m apart.
 
+### Changed and deleted elements
+
+Call `live_get_changes(document_id, since_revision)` with a revision from an earlier live call. It returns the current revision and unique IDs touched since then, split into `changed_ids` (present) and `deleted_ids` (absent). Undo and redo count. Recheck dependent calculations separately. The in-memory log starts on first use and retains 4,096 operations or redraws. If `resync_required` is true, refresh the model instead of applying a partial update.
+
 ## Test
 
 ```sh

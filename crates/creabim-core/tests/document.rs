@@ -11,6 +11,51 @@ fn level() -> Element {
     )
 }
 
+#[test]
+fn tracked_ids_follow_merged_edits_undo_redo_and_discard() {
+    let mut doc = Document::new();
+    let l = level();
+    let w = wall(l.id);
+    let (lid, wid) = (l.id, w.id);
+    doc.track_changes();
+    let start = doc.model().revision();
+    doc.commit(Transaction::new("Build").insert(l).insert(w))
+        .unwrap();
+    let built = doc.model().revision();
+    doc.track_changes();
+    doc.edit_merged(wid, "Drag", set_thickness(0.3)).unwrap();
+    let drag = doc.model().revision();
+    doc.edit_merged(wid, "Drag", set_thickness(0.4)).unwrap();
+    assert_eq!(doc.changed_ids_since(drag), Some([wid].into()));
+    assert_eq!(doc.changed_ids_since(start), Some([lid, wid].into()));
+    doc.undo();
+    let undone = doc.model().revision();
+    doc.redo();
+    assert_eq!(doc.changed_ids_since(undone), Some([wid].into()));
+    let redone = doc.model().revision();
+    doc.discard_last();
+    assert_eq!(doc.changed_ids_since(redone), Some([wid].into()));
+    assert_eq!(doc.changed_ids_since(built), Some([wid].into()));
+    let discarded = doc.model().revision();
+    doc.undo();
+    assert_eq!(doc.changed_ids_since(discarded), Some([lid, wid].into()));
+    assert!(doc.model().is_empty());
+}
+
+#[test]
+fn changes_require_a_retained_baseline_and_ignore_redraws() {
+    let mut doc = Document::new();
+    doc.track_changes();
+    let start = doc.model().revision();
+    for _ in 0..4096 {
+        doc.redraw();
+    }
+    assert_eq!(doc.changed_ids_since(start), Some(Default::default()));
+    doc.redraw();
+    assert_eq!(doc.changed_ids_since(start), None);
+    assert_eq!(doc.changed_ids_since(u64::MAX), None);
+}
+
 fn wall(level: ElementId) -> Element {
     Element::new(
         "Wall",

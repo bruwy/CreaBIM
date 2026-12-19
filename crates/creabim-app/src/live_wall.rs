@@ -145,7 +145,7 @@ impl CreaBimApp {
         };
         let read_only = matches!(
             request.command.as_str(),
-            "inspect_document" | "get_element" | "measure_room"
+            "inspect_document" | "get_element" | "measure_room" | "get_changes"
         ) || live_query::handles(&request.command);
         let result = if !read_only && interacting() {
             Err("Finish the current interaction in CreaBIM before editing".into())
@@ -174,6 +174,7 @@ impl CreaBimApp {
         document_id: Option<&str>,
         expected_revision: Option<u64>,
     ) -> Result<Value, String> {
+        self.doc.track_changes();
         if live_query::handles(command) {
             if command != "get_context" {
                 self.guard_live_revision(document_id, expected_revision)?;
@@ -244,9 +245,10 @@ impl CreaBimApp {
         }
         if matches!(
             command,
-            "get_element" | "move_element" | "delete_element" | "undo"
+            "get_element" | "get_changes" | "move_element" | "delete_element" | "undo"
         ) {
-            if command == "get_element" {
+            let read_only = matches!(command, "get_element" | "get_changes");
+            if read_only {
                 if document_id != Some(self.live_document_id.as_str()) {
                     return Err("The active document changed; inspect it before continuing".into());
                 }
@@ -257,7 +259,7 @@ impl CreaBimApp {
                 }
             }
             let mut result = live_edit::execute(&mut self.doc, command, args)?;
-            if command != "get_element" {
+            if !read_only {
                 self.drop_stale_selection();
                 self.status = format!("MCP: {command}");
             }
@@ -332,6 +334,40 @@ mod tests {
     use crate::app::test_app;
     use crate::{planview::Tool, selection::Selection};
     use creabim_core::Element;
+
+    #[test]
+    fn changes_track_new_ids_and_deletions_without_reusing_another_document() {
+        let mut app = test_app();
+        let info = app
+            .live_command("inspect_document", json!({}), None, None)
+            .unwrap();
+        let doc = info["document_id"].as_str();
+        let args = json!({"since_revision": info["revision"]});
+        let id = create_live_wall(&mut app).unwrap().id;
+        let changes = app
+            .live_command("get_changes", args.clone(), doc, None)
+            .unwrap();
+        assert_eq!(changes["changed_ids"], json!([id]));
+        assert_eq!(changes["deleted_ids"], json!([]));
+        assert!(app.doc.undo());
+        let removed = app
+            .live_command("get_changes", args.clone(), doc, None)
+            .unwrap();
+        assert_eq!(removed["deleted_ids"], json!([id]));
+        assert!(app
+            .live_command("get_changes", args, Some("wrong"), None)
+            .is_err());
+        let stale = app
+            .live_command(
+                "get_changes",
+                json!({"since_revision": u64::MAX}),
+                doc,
+                None,
+            )
+            .unwrap();
+        assert_eq!(stale["resync_required"], true);
+        assert!(stale.get("changed_ids").is_none());
+    }
 
     fn create_live_wall(app: &mut CreaBimApp) -> Result<Element, String> {
         let inspect = app.live_command("inspect_document", json!({}), None, None)?;

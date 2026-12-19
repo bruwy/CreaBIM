@@ -484,5 +484,11 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
         return live_call('update_railing', args, document_id, expected_revision)
 
 
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_get_changes(document_id: str, since_revision: int) -> dict[str, Any]:
+        """Get directly changed and deleted IDs since a known revision. Refresh if resync_required."""
+        return live_call('get_changes', {'since_revision': since_revision}, document_id)
+
+
 if __name__ == '__main__':
     mcp.run(transport='stdio')

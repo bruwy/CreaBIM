@@ -4,9 +4,25 @@ use glam::DVec2;
 
 /// Twice the signed area; positive for counter-clockwise polygons.
 pub fn signed_area2(poly: &[DVec2]) -> f64 {
-    (0..poly.len())
-        .map(|i| poly[i].perp_dot(poly[(i + 1) % poly.len()]))
+    // Use a local origin so small rooms retain their area at survey coordinates.
+    poly.windows(2)
+        .skip(1)
+        .map(|edge| (edge[0] - poly[0]).perp_dot(edge[1] - poly[0]))
         .sum()
+}
+
+#[test]
+fn area_keeps_its_sign_and_precision_at_survey_coordinates() {
+    let p = DVec2::splat(999_999_950.);
+    let mut corners = [
+        p,
+        p + DVec2::new(4., 0.),
+        p + DVec2::new(4., 3.),
+        p + DVec2::new(0., 3.),
+    ];
+    assert_eq!(signed_area2(&corners), 24.);
+    corners.reverse();
+    assert_eq!(signed_area2(&corners), -24.);
 }
 
 /// Ear-clipping triangulation of a simple polygon (either winding).

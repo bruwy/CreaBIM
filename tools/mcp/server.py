@@ -7,7 +7,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -217,6 +217,18 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
     def live_undo(document_id: str, expected_revision: int) -> dict[str, Any]:
         """Undo the most recent edit to the open document, including edits made in the app."""
         return live_call('undo', {}, document_id, expected_revision)
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_check_model(document_id: str, expected_revision: int,
+                         kind: Literal['blocked_opening', 'overlapping_walls', 'stacked_copy',
+                                       'layer_issue'] | None = None,
+                         offset: int | None = None, limit: int | None = None) -> dict[str, Any]:
+        """Check the open model for blocked openings or door swings, overlapping straight walls,
+        coincident copies and wall layer gaps or overlaps at joins. Omit kind to run all four.
+        Returns issues with element IDs and a total matched_count. Pages default to 50, maximum 200.
+        """
+        return live_call('check_model', _supplied(kind=kind, offset=offset, limit=limit),
+                         document_id, expected_revision)
 
     @mcp.tool(annotations=READ_ONLY, structured_output=True)
     def live_inspect(offset: int | None = None, limit: int | None = None,

@@ -128,12 +128,35 @@ fn check_geometry(doc: &Document, element: &Element) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn inspect_page(doc: &Document, args: Value) -> Result<Map<String, Value>, String> {
-    let a: InspectArgs = if args.is_null() {
-        InspectArgs::default()
+fn page_args(args: Value) -> Result<InspectArgs, String> {
+    if args.is_null() {
+        Ok(InspectArgs::default())
     } else {
-        parse(args)?
-    };
+        parse(args)
+    }
+}
+
+pub(super) fn check_model(model: &creabim_core::Model, args: Value) -> Result<Value, String> {
+    let args = page_args(args)?;
+    if !(1..=200).contains(&args.limit) {
+        return Err("limit must be between 1 and 200".into());
+    }
+    let mut matched = 0;
+    let mut issues = Vec::new();
+    let page = args.offset..args.offset.saturating_add(args.limit);
+    super::live_checks::visit(model, args.kind.as_deref(), |issue| {
+        if page.contains(&matched) {
+            issues.push(issue.json());
+        }
+        matched += 1;
+    })?;
+    Ok(json!({
+        "matched_count": matched, "offset": args.offset, "limit": args.limit, "issues": issues
+    }))
+}
+
+pub(super) fn inspect_page(doc: &Document, args: Value) -> Result<Map<String, Value>, String> {
+    let a = page_args(args)?;
     let filtered = doc.model().iter().filter(|e| {
         a.kind
             .as_deref()

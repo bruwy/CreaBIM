@@ -525,13 +525,12 @@ pub fn enclosed(model: &Model, level: ElementId, p: DVec2) -> Option<RoomShape> 
     let lines = bounding_lines(model, level);
     let segs: Vec<(DVec2, DVec2)> = lines.iter().map(|l| (l.0, l.1)).collect();
     let outline = crate::slab::room_in_lines(&segs, p)?;
-    // a point inside a wall finds the wall itself: that is no room
     let thin = crate::polygon::signed_area2(&outline).abs() / 2.0 < 0.05;
     if thin {
         return None;
     }
     let n = outline.len();
-    let bounded_by = (0..n)
+    let bounded_by: Vec<_> = (0..n)
         .map(|i| {
             let (a, b) = (outline[i], outline[(i + 1) % n]);
             let mid = (a + b) / 2.0;
@@ -542,6 +541,16 @@ pub fn enclosed(model: &Model, level: ElementId, p: DVec2) -> Option<RoomShape> 
                 .map(|l| l.2)
         })
         .collect();
+    // A wall's two faces can enclose a strip. Only test the bounding walls
+    // and exclude points beyond their ends (along clamps to the segment).
+    for id in bounded_by.iter().flatten() {
+        if let Some(ElementKind::Wall(w)) = model.get(*id).map(|e| &e.kind) {
+            let (u, distance) = w.along(p);
+            if distance < w.thickness / 2.0 && u > 0.0 && u < w.length() {
+                return None;
+            }
+        }
+    }
     Some(RoomShape {
         outline,
         bounded_by,
@@ -761,7 +770,7 @@ pub fn ceiling_over(
 /// there ("0.03" after "0.02"), else the first on that storey ("1.01" on
 /// the first storey above the ground).
 pub fn next_number(model: &Model, level: ElementId) -> String {
-    let mut best: Option<(String, u32, usize)> = None;
+    let mut best: Option<(&str, u64, usize)> = None;
     for e in model.iter() {
         let ElementKind::Room(r) = &e.kind else {
             continue;
@@ -779,13 +788,15 @@ pub fn next_number(model: &Model, level: ElementId) -> String {
             continue;
         }
         let (head, tail) = r.number.split_at(r.number.len() - digits);
-        let Ok(n) = tail.parse::<u32>() else { continue };
+        let Some(n) = tail.parse::<u64>().ok().and_then(|n| n.checked_add(1)) else {
+            continue;
+        };
         if best.as_ref().is_none_or(|b| n > b.1) {
-            best = Some((head.to_string(), n, digits));
+            best = Some((head, n, digits));
         }
     }
     if let Some((head, n, width)) = best {
-        return format!("{head}{:0width$}", n + 1);
+        return format!("{head}{n:0width$}");
     }
     let sorted = crate::levels::sorted(model);
     let ground = sorted
@@ -1084,6 +1095,7 @@ mod tests {
     #[test]
     fn a_room_fills_to_the_inner_faces_and_follows_its_walls() {
         let (mut doc, l, walls) = house();
+        assert!(enclosed(doc.model(), l, DVec2::new(2.0, 0.0)).is_none());
         let room = Element::new(
             "Living",
             ElementKind::Room(Room::new(l, DVec2::new(2.0, 2.0))),
@@ -1250,6 +1262,11 @@ mod tests {
         doc.commit(Transaction::new("room").insert(Element::new("A", ElementKind::Room(r))))
             .unwrap();
         assert_eq!(next_number(doc.model(), l), "0.10");
+        let mut r = Room::new(l, DVec2::new(5.0, 2.0));
+        r.number = "B4294967295".into();
+        doc.commit(Transaction::new("room").insert(Element::new("B", ElementKind::Room(r))))
+            .unwrap();
+        assert_eq!(next_number(doc.model(), l), "B4294967296");
     }
 
     #[test]

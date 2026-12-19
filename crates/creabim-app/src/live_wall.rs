@@ -24,6 +24,9 @@ struct WallRequest {
 #[path = "live_edit.rs"]
 mod live_edit;
 
+#[path = "live_query.rs"]
+mod live_query;
+
 impl CreaBimApp {
     pub(super) fn track_live_pane(&mut self, ui: &egui::Ui, rect: egui::Rect, plan: bool) {
         let activated = match self.placement {
@@ -40,25 +43,30 @@ impl CreaBimApp {
         }
     }
 
-    fn use_active_wall_phase(&mut self) -> Result<(), String> {
-        if creabim_core::phases::list(self.doc.model()).is_empty() {
-            return Ok(());
-        }
-        let focus = self.areas.focus;
+    fn live_pane(&self) -> Option<Shows> {
         let pane = match self.placement {
-            PlanPlacement::Docked => self.areas.root.areas().get(focus).copied(),
+            PlanPlacement::Docked => self.areas.root.areas().get(self.areas.focus).copied(),
             PlanPlacement::Overlay | PlanPlacement::Window if self.live_plan_active => {
                 Some(Shows::Current)
             }
             _ => Some(Shows::Model),
         };
-        let view = match pane {
+        match pane {
+            Some(Shows::Current) => self.active_view.map(Shows::View),
+            _ => pane,
+        }
+    }
+
+    fn use_active_wall_phase(&mut self) -> Result<(), String> {
+        if creabim_core::phases::list(self.doc.model()).is_empty() {
+            return Ok(());
+        }
+        let view = match self.live_pane() {
             Some(Shows::Model) => {
                 self.work_in_phase(PhaseOf::Window3d);
                 return Ok(());
             }
             Some(Shows::View(id)) => Some(id),
-            Some(Shows::Current) => self.active_view,
             _ => None,
         };
         let view = view
@@ -66,10 +74,24 @@ impl CreaBimApp {
             .ok_or("Activate a model view in CreaBIM to choose the editing phase")?;
         // A docked area can show the same drawing at a phase of its own.
         if self.placement == PlanPlacement::Docked {
-            crate::phaselens::set_lens(self.area_phase(focus).map(|p| (view, p)));
+            crate::phaselens::set_lens(self.area_phase(self.areas.focus).map(|p| (view, p)));
         }
         self.work_in_phase(PhaseOf::View(view));
         crate::phaselens::set_lens(None);
+        Ok(())
+    }
+
+    fn guard_live_revision(
+        &self,
+        document_id: Option<&str>,
+        expected_revision: Option<u64>,
+    ) -> Result<(), String> {
+        if document_id != Some(self.live_document_id.as_str()) {
+            return Err("The active document changed; inspect it before continuing".into());
+        }
+        if expected_revision != Some(self.doc.model().revision()) {
+            return Err("The document revision changed; inspect it before continuing".into());
+        }
         Ok(())
     }
 
@@ -78,12 +100,7 @@ impl CreaBimApp {
         document_id: Option<&str>,
         expected_revision: Option<u64>,
     ) -> Result<(), String> {
-        if document_id != Some(self.live_document_id.as_str()) {
-            return Err("The active document changed; inspect it before editing".into());
-        }
-        if expected_revision != Some(self.doc.model().revision()) {
-            return Err("The document revision changed; inspect it before editing".into());
-        }
+        self.guard_live_revision(document_id, expected_revision)?;
         if self.close_ask
             || self.save_as_dialog.is_some()
             || self.plan.has_input()
@@ -124,7 +141,8 @@ impl CreaBimApp {
                 || !self.shell.keys.is_empty()
                 || self.shell.web.as_ref().is_some_and(|web| web.has_pending())
         };
-        let read_only = matches!(request.command.as_str(), "inspect_document" | "get_element");
+        let read_only = matches!(request.command.as_str(), "inspect_document" | "get_element")
+            || live_query::handles(&request.command);
         let result = if !read_only && interacting() {
             Err("Finish the current interaction in CreaBIM before editing".into())
         } else {
@@ -152,6 +170,12 @@ impl CreaBimApp {
         document_id: Option<&str>,
         expected_revision: Option<u64>,
     ) -> Result<Value, String> {
+        if live_query::handles(command) {
+            if command != "get_context" {
+                self.guard_live_revision(document_id, expected_revision)?;
+            }
+            return self.live_query(command, args);
+        }
         if let Some(edit) = live_openings::operation(command) {
             self.guard_live_edit(document_id, expected_revision)?;
             self.use_active_wall_phase()?;

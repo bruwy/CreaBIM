@@ -32,6 +32,15 @@ class LiveElementEditsTest(unittest.IsolatedAsyncioTestCase):
         document = {'document_id': 'doc'}
         edit = {**document, 'expected_revision': 7}
         cases = (
+            ('get_context', 'get_context', {}, {}),
+            ('get_selection', 'get_selection', edit, {'offset': 1, 'limit': 2}),
+            ('get_elements', 'get_elements', edit, {'element_ids': ['a', 'b']}),
+            ('query_elements', 'query_elements', edit, {'kind': 'Wall', 'search': 'Hall'}),
+            ('query_elements', 'query_elements', edit, {
+                'level_id': 'floor', 'type_id': 'type', 'material_id': 'finish',
+                'bounds': [[0, 0, 0], [10, 10, 3]], 'near': [3, 2, 1], 'radius': 2,
+                'offset': 3, 'limit': 5,
+            }),
             ('inspect', 'inspect_document', {}, {'offset': 1, 'limit': 10, 'kind': 'Wall'}),
             ('get_element', 'get_element', document, {'element_id': 'wall'}),
             ('move_element', 'move_element', edit, {'element_id': 'wall', 'delta': [2, 3, 0]}),
@@ -42,7 +51,9 @@ class LiveElementEditsTest(unittest.IsolatedAsyncioTestCase):
             async with ClientSession(reader, writer) as client:
                 await client.initialize()
                 tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-                self.assertTrue(tools['live_get_element'].annotations.readOnlyHint)
+                for action in ('get_context', 'get_selection', 'query_elements',
+                               'get_elements', 'get_element'):
+                    self.assertTrue(tools[f'live_{action}'].annotations.readOnlyHint)
                 for action in ('move_element', 'delete_element', 'undo'):
                     self.assertTrue(tools[f'live_{action}'].annotations.destructiveHint)
                 for tool, command, guards, args in cases:

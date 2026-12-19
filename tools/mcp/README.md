@@ -1,6 +1,6 @@
 # CreaBIM MCP server
 
-A local MCP server for saved CreaBIM projects and model specifications. It runs over stdio, using the official Python MCP SDK and the existing CreaBIM CLI. An optional experimental bridge can inspect the open document and create a wall. No account is needed after setup.
+A local MCP server for saved CreaBIM projects and model specifications. It runs over stdio, using the official Python MCP SDK and the existing CreaBIM CLI. An optional experimental bridge can read the current selection, query the open model and edit elements. No account is needed after setup.
 
 ## Setup
 
@@ -41,7 +41,7 @@ The host launches the server; it does not print a URL. For a first check, ask th
 
 The saved-project tools read format-version 1 `.creabim` databases from disk in SQLite read-only mode. They do not support legacy `.creabim.json` or see unsaved changes. They depend on CreaBIM's current SQLite schema. Use a new output path that no other process is creating or opening at the same time; sidecar checks and creation are not one atomic operation. Creating a project requires hard-link support in the destination filesystem; some removable or network volumes do not support it. The host controls access to local paths: only connect trusted clients and review paths before invoking tools.
 
-## Experimental live wall
+## Experimental live bridge
 
 This is a separate, opt-in connection to the running application. Standard builds and the six saved-project tools need no flags or network listener. On macOS or Linux, from the repository root, choose an available local port and launch an app built with `live-mcp`:
 
@@ -60,6 +60,20 @@ Start your MCP host from the same shell so its server inherits both environment 
 - `live_create_wall(document_id, expected_revision, level_id, start, end, wall_type_id, thickness, location)`: create a straight wall in the open document. Positions and thickness are in metres. Choose a wall type to use its defaults, or omit it and optionally specify thickness and location; a type cannot be combined with those overrides. Untyped walls default to 0.20 m thickness and Centre location, with the height of the level.
 
 For an untyped wall, use `Centre`, `ExteriorFace`, `InteriorFace`, `CoreCentre`, `CoreExterior` or `CoreInterior` as the location. The two input points lie along that line.
+
+### Read the open model
+
+Start with `live_get_context()`. It reports the document ID, revision, path, unsaved state, focused pane, view, level, phase, selection count and active element ID. The phase follows the focused area's override. In the 3D window the level is the working level. Fields that don't apply are null.
+
+Pass `document_id` and the returned `revision` as `expected_revision` to the next three tools. They read the model in memory, including unsaved edits. If the document or revision changes, get the context again and restart the query.
+
+- `live_get_selection` lists selected elements with the active one last. The response also gives `active_element_id`. Selection and focus can change without changing the model revision.
+- `live_query_elements` searches the whole model. Combine an exact `kind`, a name substring (`search`), `level_id`, `type_id` and `material_id`. Kind and name ignore case. Openings follow the host's level. Materials include assembly layers and object parts.
+- `live_get_elements` returns full elements in the order of `element_ids` (1 to 200 IDs). A missing ID fails the batch. Request fewer IDs if the reply exceeds the 1 MiB bridge limit.
+
+Selection and search return `elements` with ID, name and kind, plus `matched_count`. Use `offset` (default 0) and `limit` (default 50, maximum 200) to page through them. For example, read the selection, then pass the IDs of the selected walls to `live_get_elements`.
+
+For a spatial search, supply `bounds` as two XYZ corners (minimum and maximum), or `near` as an XYZ point with a non-negative `radius`. All coordinates and distances are in metres. Both tests include their boundaries and use the element's rotation point. A wall crossing the box can be missed if its midpoint lies outside. Elements without a rotation point are skipped. On large projects, narrow the search by kind and level first.
 
 ### Element queries and edits
 

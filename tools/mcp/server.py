@@ -152,6 +152,47 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
         return response['result']
 
     @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_get_context() -> dict[str, Any]:
+        """Read the focused pane, view, level, phase, selection count and unsaved state.
+
+        Pass document_id and the returned revision (as expected_revision) to live queries.
+        """
+        return live_call('get_context', {})
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_get_selection(document_id: str, expected_revision: int,
+                           offset: int | None = None, limit: int | None = None) -> dict[str, Any]:
+        """List the current selection and active element ID. Pages default to 50, maximum 200.
+
+        Selection may change without a model edit. Use the returned IDs for live_get_elements.
+        """
+        return live_call('get_selection', _supplied(offset=offset, limit=limit),
+                         document_id, expected_revision)
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_query_elements(document_id: str, expected_revision: int, kind: str | None = None,
+                            search: str | None = None, level_id: str | None = None,
+                            type_id: str | None = None, material_id: str | None = None,
+                            bounds: list[list[float]] | None = None, near: list[float] | None = None,
+                            radius: float | None = None, offset: int | None = None,
+                            limit: int | None = None) -> dict[str, Any]:
+        """Find elements by exact kind, name substring, level, type, material or location.
+
+        Filters combine. Spatial filters test the native rotation point in metres.
+        Use bounds=[minXYZ, maxXYZ] or near=[x,y,z] with radius. Pages default to 50, max 200.
+        """
+        args = _supplied(kind=kind, search=search, level_id=level_id, type_id=type_id,
+                         material_id=material_id, bounds=bounds, near=near, radius=radius,
+                         offset=offset, limit=limit)
+        return live_call('query_elements', args, document_id, expected_revision)
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_get_elements(document_id: str, expected_revision: int,
+                          element_ids: list[str]) -> dict[str, Any]:
+        """Read 1 to 200 complete elements in request order at one revision. All IDs must exist."""
+        return live_call('get_elements', {'element_ids': element_ids}, document_id, expected_revision)
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
     def live_get_element(document_id: str, element_id: str) -> dict[str, Any]:
         """Read an element from the open document by UUID. Find IDs with live_inspect."""
         return live_call('get_element', {'element_id': element_id}, document_id)

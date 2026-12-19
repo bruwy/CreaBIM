@@ -382,6 +382,7 @@ pub(super) fn operation(command: &str) -> Option<Operation> {
         "update_stair" => CreaBimApp::live_update_stair,
         "create_railing" => CreaBimApp::live_railing_create,
         "update_railing" => CreaBimApp::live_railing_update,
+        "place_object" => CreaBimApp::live_place_object,
         _ => return None,
     })
 }

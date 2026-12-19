@@ -22,7 +22,7 @@ pub(super) struct CatalogueUi {
     category: Option<ObjectCategory>,
     filter: String,
     /// The user's own objects, read from their folder when first needed.
-    user: Option<Vec<CatalogueObject>>,
+    pub(super) user: Option<Vec<CatalogueObject>>,
     /// Pictures by catalogue key (and, for the project's types, revision).
     thumbs: HashMap<String, egui::TextureHandle>,
     /// The name the selection is saved under.
@@ -706,7 +706,7 @@ pub(super) fn object_fields(
 
 impl CreaBimApp {
     /// The user's own catalogue, read when first wanted.
-    fn user_catalogue(&mut self) -> &[CatalogueObject] {
+    pub(super) fn user_catalogue(&mut self) -> &[CatalogueObject] {
         if self.catalogue.user.is_none() {
             self.catalogue.user = Some(user_dir().map(|d| load_dir(&d)).unwrap_or_default());
         }

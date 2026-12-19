@@ -43,6 +43,18 @@ class LiveElementEditsTest(unittest.IsolatedAsyncioTestCase):
             }),
             ('inspect', 'inspect_document', {}, {'offset': 1, 'limit': 10, 'kind': 'Wall'}),
             ('get_element', 'get_element', document, {'element_id': 'wall'}),
+            ('list_catalogue', 'list_catalogue', edit, {}),
+            ('list_catalogue', 'list_catalogue', edit, {
+                'search': 'socket', 'category': 'Electrical', 'source': 'starter',
+                'offset': 0, 'limit': 5,
+            }),
+            ('place_object', 'place_object', edit, {
+                'key': 'starter/socket-single', 'level_id': 'level', 'position': [1, 2],
+                'rotation': 90, 'offset': 0, 'snap_to_wall': False,
+            }),
+            ('place_object', 'place_object', edit, {
+                'key': 'project/type', 'level_id': 'level', 'position': [1, 3],
+            }),
             ('move_element', 'move_element', edit, {'element_id': 'wall', 'delta': [2, 3, 0]}),
             ('delete_element', 'delete_element', edit, {'element_id': 'wall'}),
             ('undo', 'undo', edit, {}),
@@ -56,6 +68,9 @@ class LiveElementEditsTest(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(tools[f'live_{action}'].annotations.readOnlyHint)
                 for action in ('move_element', 'delete_element', 'undo'):
                     self.assertTrue(tools[f'live_{action}'].annotations.destructiveHint)
+                self.assertTrue(tools['live_list_catalogue'].annotations.readOnlyHint)
+                self.assertFalse(tools['live_place_object'].annotations.readOnlyHint)
+                self.assertFalse(tools['live_place_object'].annotations.destructiveHint)
                 for tool, command, guards, args in cases:
                     with self.subTest(tool=tool):
                         result = await client.call_tool(f'live_{tool}', {**guards, **args})

@@ -112,6 +112,10 @@ impl Recent {
     /// Read the list from `<settings>/CreaBIM/recent.json`, where settings
     /// is %APPDATA% on Windows and $XDG_CONFIG_HOME or ~/.config elsewhere.
     pub fn load() -> Self {
+        // Opening or saving a test project must leave the user's recent files alone.
+        if cfg!(test) {
+            return Self::default();
+        }
         let path = settings_dir().map(|d| d.join("recent.json"));
         let files = path
             .as_ref()
@@ -657,7 +661,8 @@ mod tests {
 
     #[test]
     fn recent_files_keep_the_newest_first_without_repeats() {
-        let mut r = Recent::default();
+        let mut r = Recent::load();
+        assert!(r.path.is_none());
         for f in ["a.creabim", "b.creabim", "a.creabim"] {
             r.add(f);
         }

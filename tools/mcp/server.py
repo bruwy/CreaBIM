@@ -306,9 +306,16 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
     @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
     def live_update_slab(document_id: str, expected_revision: int, element_id: str,
                          thickness: float | None = None,
-                         top_offset: float | None = None) -> dict[str, Any]:
-        """Update a slab in place. The top stays put unless top_offset is supplied. Units are metres."""
-        args = _supplied(element_id=element_id, thickness=thickness, top_offset=top_offset)
+                         top_offset: float | None = None,
+                         boundary: list[list[float]] | None = None,
+                         holes: list[list[list[float]]] | None = None) -> dict[str, Any]:
+        """Edit a slab in metres. The top stays put unless top_offset is supplied.
+
+        Supply the complete straight boundary or list of holes as XY polygons without
+        repeating the first point. Omit holes to keep them or pass [] to clear manual holes.
+        """
+        args = _supplied(element_id=element_id, thickness=thickness, top_offset=top_offset,
+                         boundary=boundary, holes=holes)
         return live_call('update_slab', args, document_id, expected_revision)
 
 
@@ -342,10 +349,15 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
 
     @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
     def live_update_railing(document_id: str, expected_revision: int, element_id: str,
-                            height: float) -> dict[str, Any]:
-        """Edit a railing's height in metres. Its path or stair host stays put."""
-        return live_call('update_railing', {'element_id': element_id, 'height': height},
-                         document_id, expected_revision)
+                            height: float | None = None,
+                            path: list[list[float]] | None = None) -> dict[str, Any]:
+        """Edit height or replace a free-standing railing's XY path in metres.
+
+        Point elevations are preserved. Keep the same point count on sloping paths.
+        A railing following a stair accepts only height.
+        """
+        args = _supplied(element_id=element_id, height=height, path=path)
+        return live_call('update_railing', args, document_id, expected_revision)
 
 
 if __name__ == '__main__':

@@ -40,12 +40,18 @@ class LiveOpeningsTest(unittest.IsolatedAsyncioTestCase):
             ('create_slab', 'create_slab', edit, {**slab, 'name': 'Slab', 'thickness': 0.15}),
             ('create_slab', 'create_slab', edit, slab),
             ('update_slab', 'update_slab', edit, {'element_id': 'slab', 'top_offset': 0.12}),
+            ('update_slab', 'update_slab', edit,
+             {'element_id': 'slab', 'boundary': slab['boundary'],
+              'holes': [[[0.5, 0.5], [1, 0.5], [0.5, 1]]], 'thickness': 0.2}),
+            ('update_slab', 'update_slab', edit, {'element_id': 'slab', 'holes': []}),
             ('create_stair', 'create_stair', edit,
              {'level_id': 'level', 'start': [0, 0], 'toward': [1, 0]}),
             ('update_stair', 'update_stair', edit, {'element_id': 'stair', 'width': 1.4}),
             ('create_railing', 'create_railing', edit,
              {'level_id': 'level', 'path': [[0, 0], [4, 0], [4, 3]]}),
             ('update_railing', 'update_railing', edit, {'element_id': 'rail', 'height': 1.1}),
+            ('update_railing', 'update_railing', edit,
+             {'element_id': 'rail', 'path': [[1, 0], [4, 0], [4, 3]]}),
         )
         bridge = await asyncio.start_server(handle, '127.0.0.1', 0)
         try:

@@ -83,6 +83,16 @@ The wall uses the application's native editing and undo history. Save in CreaBIM
 
 Each command uses the active modeling pane's phase and expects the current document ID and revision. Coordinates and sizes are in metres.
 
+### Reshape a slab or railing
+
+Use `live_get_element` to read the current geometry. Supply complete XY lists for the parts you want to replace. Each call, including any height or thickness change, takes one Undo.
+
+- `live_update_slab` also accepts `boundary` and `holes`. List each polygon's corners once. Omit `holes` to keep the manual holes or pass `holes=[]` to clear them. For example, `holes=[[[1,1],[2,1],[2,2],[1,2]]]` replaces them with one square opening.
+- Holes must fit inside the slab without touching or overlapping. Shaft cuts follow the model and only apply where the slab contains the shaft. Replace only straight boundaries. Slabs with custom layer edges cannot be reshaped.
+- `live_update_railing` also accepts `path`, for example `[[0,0],[4,0],[4,3]]`. Preserve the point order and count on slopes so each point keeps its elevation. To close a path, repeat the first point at the end. A stair controls its own railing's path.
+
+Limit edits to 1,000 points per railing path or slab outline including holes. Consecutive railing points must be at least 0.05 m apart.
+
 ## Test
 
 ```sh

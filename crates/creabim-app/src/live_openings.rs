@@ -109,7 +109,7 @@ impl OpeningEdit {
 #[serde(deny_unknown_fields)]
 struct CreateSlabRequest {
     level_id: ElementId,
-    boundary: Vec<[f64; 2]>,
+    boundary: Vec<DVec2>,
     name: Option<String>,
     thickness: Option<f64>,
 }
@@ -120,6 +120,8 @@ struct UpdateSlabRequest {
     element_id: ElementId,
     thickness: Option<f64>,
     top_offset: Option<f64>,
+    boundary: Option<Vec<DVec2>>,
+    holes: Option<Vec<Vec<DVec2>>>,
 }
 
 #[derive(Deserialize)]
@@ -141,14 +143,74 @@ struct StairEdit {
 #[serde(deny_unknown_fields)]
 struct RailingRequest {
     level_id: ElementId,
-    path: Vec<[f64; 2]>,
+    path: Vec<DVec2>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RailingEdit {
     element_id: ElementId,
-    height: f64,
+    height: Option<f64>,
+    path: Option<Vec<DVec2>>,
+}
+
+fn in_bounds(p: &DVec2) -> bool {
+    p.is_finite() && p.abs().max_element() <= 1e9
+}
+
+// Native edge crossing tests ignore shared endpoints.
+fn distinct_corners(points: &[DVec2]) -> bool {
+    points
+        .iter()
+        .enumerate()
+        .all(|(i, p)| points[..i].iter().all(|q| p.distance_squared(*q) >= 1e-12))
+}
+
+fn check_slab_outline(boundary: &[DVec2], holes: &[Vec<DVec2>]) -> Result<(), String> {
+    let points: Vec<_> = boundary
+        .iter()
+        .chain(holes.iter().flatten())
+        .copied()
+        .collect();
+    if boundary.len() < 3 || points.len() > 1000 {
+        return Err("Give at least 3 slab corners and at most 1000 including holes".into());
+    }
+    if !points.iter().all(in_bounds)
+        || !distinct_corners(&points)
+        || polygon::signed_area2(boundary).abs() < 1e-8
+    {
+        return Err("Give a slab with area and distinct finite corners within ±1e9 m".into());
+    }
+    creabim_core::slab::outline_problem(boundary, true, holes).map_or(Ok(()), Err)
+}
+
+fn check_railing_path(path: &[DVec2], post_spacing: f64) -> Result<(), String> {
+    if path.len() < 2 || !path.iter().all(in_bounds) {
+        return Err("Provide at least two railing points within ±1e9 m".into());
+    }
+    let closed = path.first() == path.last();
+    let corners = if closed {
+        &path[..path.len() - 1]
+    } else {
+        path
+    };
+    if path.len() > 1000 || !distinct_corners(corners) || polygon::self_intersects(corners, closed)
+    {
+        return Err("Give a non-crossing railing path with at most 1000 points".into());
+    }
+    let mut length = 0.0;
+    for pair in path.windows(2) {
+        let span = pair[0].distance(pair[1]);
+        if span < 0.05 {
+            return Err("Successive railing points must be at least 0.05 m apart".into());
+        }
+        length += span;
+    }
+    // Posts are allocated for the whole path when the scene rebuilds.
+    if length / post_spacing.min(1.2) + path.len() as f64 > 10_000.0 {
+        return Err("The railing path would create too many posts".into());
+    }
+    Ok(())
 }
 
 fn valid_name(name: &str) -> Result<(), String> {
@@ -326,32 +388,14 @@ impl CreaBimApp {
         if self.doc.model().level(request.level_id).is_none() {
             return Err("Choose a level from live_inspect".into());
         }
-        if !(3..=1000).contains(&request.boundary.len()) {
-            return Err("A slab outline needs 3 through 1000 corners".into());
-        }
-        let points: Vec<_> = request
-            .boundary
-            .into_iter()
-            .map(DVec2::from_array)
-            .collect();
-        if points.iter().enumerate().any(|(i, p)| {
-            !p.is_finite()
-                || p.abs().max_element() > 1e9
-                || points[..i].iter().any(|q| p.distance_squared(*q) < 1e-12)
-        }) || polygon::signed_area2(&points).abs() < 1e-8
-            || polygon::self_intersects(&points, true)
-        {
-            return Err(
-                "Give a simple slab polygon with distinct finite corners within ±1e9 m".into(),
-            );
-        }
+        check_slab_outline(&request.boundary, &[])?;
         let name = request.name.as_deref().unwrap_or("Slab");
         valid_name(name)?;
         let thickness = request.thickness.unwrap_or(outline::NEW_SLAB_THICKNESS);
         if !thickness.is_finite() || thickness <= 0.0 {
             return Err("Slab thickness must be positive and finite".into());
         }
-        let mut slab = Slab::new(request.level_id, points, thickness);
+        let mut slab = Slab::new(request.level_id, request.boundary, thickness);
         slab.make_ccw();
         let e = Element::new(name, ElementKind::Slab(slab));
         let id = e.id;
@@ -363,15 +407,17 @@ impl CreaBimApp {
 
     fn live_update_slab(&mut self, request: UpdateSlabRequest) -> Result<ElementId, String> {
         let id = request.element_id;
-        let Some(ElementKind::Slab(slab)) = self.doc.model().get(id).map(|e| &e.kind) else {
+        let model = self.doc.model();
+        let mut after = model.get(id).ok_or("Slab not found")?.clone();
+        let ElementKind::Slab(edited) = &mut after.kind else {
             return Err("Choose an existing slab".into());
         };
-        if request.thickness.is_none() && request.top_offset.is_none() {
-            return Err("Specify a slab thickness or top offset".into());
+        let reshape = request.boundary.is_some() || request.holes.is_some();
+        if !reshape && request.thickness.is_none() && request.top_offset.is_none() {
+            return Err("Specify a slab boundary, holes, thickness or top offset".into());
         }
-        let mut edited = slab.clone();
         if let Some(thickness) = request.thickness {
-            if slab.assembly.is_some() {
+            if edited.assembly.is_some() {
                 return Err("A layered slab's thickness is set by its assembly".into());
             }
             if !(0.02..=3.0).contains(&thickness) {
@@ -385,10 +431,30 @@ impl CreaBimApp {
             }
             edited.top_offset = offset;
         }
+        if reshape {
+            if !edited.layer_edges.is_empty() {
+                return Err("Choose a slab without custom layer edges".into());
+            }
+            if let Some(boundary) = request.boundary {
+                if edited.has_arcs() {
+                    return Err("Only straight slab boundaries can be replaced".into());
+                }
+                edited.boundary = boundary;
+                edited.bulges.clear();
+                edited.make_ccw();
+            }
+            if let Some(holes) = request.holes {
+                creabim_core::slab::check_holes(&holes)?;
+                edited.holes = holes;
+            }
+            // Include shaft cuts in the checks without copying them into the slab.
+            check_slab_outline(
+                &edited.outline(),
+                &creabim_core::slab::holes_of(model, &after),
+            )?;
+        }
         self.doc
-            .edit(id, "Edit slab", |element| {
-                element.kind = ElementKind::Slab(edited)
-            })
+            .edit(id, "Edit slab", |element| element.kind = after.kind)
             .map_err(|e| e.to_string())?;
         Ok(id)
     }
@@ -450,22 +516,8 @@ impl CreaBimApp {
         if self.doc.model().level(railing.level_id).is_none() {
             return Err("Choose a level from live_inspect".into());
         }
-        let path: Vec<_> = railing.path.into_iter().map(DVec2::from_array).collect();
-        if path.len() < 2 || path.iter().any(|p| !(p.abs().max_element() <= 1e9)) {
-            return Err("Provide at least two railing points within ±1e9 m".into());
-        }
-        let mut length = 0.0;
-        for pair in path.windows(2) {
-            let span = pair[0].distance(pair[1]);
-            if span < 0.05 {
-                return Err("Successive railing points must be at least 0.05 m apart".into());
-            }
-            length += span;
-        }
-        // Posts are allocated for the whole path when the scene rebuilds.
-        if length / 1.2 + path.len() as f64 > 10_000.0 {
-            return Err("The railing path would create too many posts".into());
-        }
+        let path = railing.path;
+        check_railing_path(&path, 1.2)?;
         let mut state = PlanState::default();
         let last = *path.last().unwrap();
         state.members.path = path;
@@ -486,20 +538,38 @@ impl CreaBimApp {
 
     fn live_railing_update(&mut self, args: Value) -> Result<ElementId, String> {
         let edit: RailingEdit = serde_json::from_value(args).map_err(|e| e.to_string())?;
-        if !matches!(
-            self.doc.model().get(edit.element_id).map(|e| &e.kind),
-            Some(ElementKind::Railing(_))
-        ) {
+        let Some(ElementKind::Railing(railing)) =
+            self.doc.model().get(edit.element_id).map(|e| &e.kind)
+        else {
             return Err("Choose a railing element to update".into());
+        };
+        if edit.height.is_none() && edit.path.is_none() {
+            return Err("Specify a railing height or path".into());
         }
-        if !(0.2..=3.0).contains(&edit.height) {
-            return Err("Railing height must be between 0.2 and 3.0 m".into());
+        let mut updated = railing.clone();
+        if let Some(height) = edit.height {
+            if !(0.2..=3.0).contains(&height) {
+                return Err("Railing height must be between 0.2 and 3.0 m".into());
+            }
+            updated.height = height;
+        }
+        if let Some(path) = edit.path {
+            if railing.stair.is_some() {
+                return Err("A stair defines its railing's path".into());
+            }
+            check_railing_path(&path, railing.post_spacing)?;
+            if path.len() != railing.path.len() && railing.path.windows(2).any(|w| w[0].z != w[1].z)
+            {
+                return Err("Keep the same number of points on a sloping railing".into());
+            }
+            updated.path.resize(path.len(), railing.path[0]);
+            for (point, xy) in updated.path.iter_mut().zip(path) {
+                *point = xy.extend(point.z);
+            }
         }
         self.doc
             .edit(edit.element_id, "Edit railing", |element| {
-                if let ElementKind::Railing(railing) = &mut element.kind {
-                    railing.height = edit.height;
-                }
+                element.kind = ElementKind::Railing(updated)
             })
             .map_err(|e| e.to_string())?;
         Ok(edit.element_id)
@@ -652,6 +722,22 @@ mod tests {
             json!({"element_id": stair.id, "width": 1.35}),
         );
         assert!(matches!(stair.kind, ElementKind::Stair(s) if s.width == 1.35));
+        let side = memberstool::stair_side_railing(app.doc.model(), stair.id, true).unwrap();
+        refuse(
+            &mut app,
+            "update_railing",
+            json!({"element_id":side, "height":1.2,
+            "path":[[0,0],[1,0]]}),
+            "stair",
+        );
+        let hosted = edit(
+            &mut app,
+            "update_railing",
+            json!({"element_id":side,"height":1.2}),
+        );
+        assert!(
+            matches!(hosted.kind, ElementKind::Railing(r) if r.stair.is_some() && r.height == 1.2)
+        );
 
         let railing = edit(
             &mut app,
@@ -666,5 +752,142 @@ mod tests {
         assert!(matches!(updated.kind, ElementKind::Railing(r) if r.height == 1.1));
         assert!(app.doc.undo());
         assert_eq!(app.doc.model().get(railing.id), Some(&railing));
+    }
+
+    fn refuse(app: &mut CreaBimApp, command: &str, args: Value, reason: &str) {
+        let doc = app.live_document_id.clone();
+        let revision = app.doc.model().revision();
+        let steps = app.doc.undo_steps().len();
+        let error = app
+            .live_command(command, args, Some(&doc), Some(revision))
+            .unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(app.doc.model().revision(), revision);
+        assert_eq!(app.doc.undo_steps().len(), steps);
+    }
+
+    #[test]
+    fn slab_checks_the_complete_outline_before_one_undoable_edit() {
+        let mut app = test_app();
+        let level = app.doc.model().levels().next().unwrap().0.id;
+        let slab = edit(
+            &mut app,
+            "create_slab",
+            json!({"level_id":level,
+            "boundary":[[80,80],[84,80],[84,84],[80,84]]}),
+        );
+        let shaft = outline::shaft_from_outline(
+            app.doc.model(),
+            level,
+            polygon::rectangle(DVec2::new(83., 82.5), DVec2::new(84., 83.5)),
+        );
+        app.doc
+            .commit(Transaction::new("Shaft").insert(shaft))
+            .unwrap();
+        let hole = json!([[81, 81], [82, 81], [82, 82], [81, 82]]);
+        let changed = edit(
+            &mut app,
+            "update_slab",
+            json!({"element_id":slab.id,
+                "boundary":[[80,80],[80,84],[85,84],[85,80]], "holes":[hole], "thickness":0.22,
+                "top_offset":0.1}),
+        );
+        assert!(matches!(&changed.kind, ElementKind::Slab(s)
+            if polygon::signed_area2(&s.boundary) == 40. && s.area() == 19. && s.thickness == 0.22));
+        refuse(
+            &mut app,
+            "update_slab",
+            json!({"element_id":slab.id, "top_offset":1.,
+                "boundary":[[84.5,80],[85,80],[85,84],[84.5,84]]}),
+            "outside",
+        );
+        for (holes, reason) in [
+            (json!([[[81, 81], [82, 81]]]), "3 corners"),
+            (json!([[[83.2, 83], [83.8, 83], [83.8, 83.3]]]), "overlap"),
+            (
+                json!([hole, [[81.5, 81.5], [83, 81.5], [83, 83]]]),
+                "overlap",
+            ),
+            (json!([hole, [[82, 82], [83, 82], [83, 83]]]), "distinct"),
+        ] {
+            refuse(
+                &mut app,
+                "update_slab",
+                json!({"element_id":slab.id,"holes":holes}),
+                reason,
+            );
+        }
+        assert_eq!(app.doc.model().get(slab.id), Some(&changed));
+        let cleared = edit(
+            &mut app,
+            "update_slab",
+            json!({"element_id":slab.id, "holes":[]}),
+        );
+        assert!(matches!(cleared.kind, ElementKind::Slab(s) if s.holes.is_empty()));
+        assert!(app.doc.undo());
+        assert_eq!(app.doc.model().get(slab.id), Some(&changed));
+        assert!(app.doc.undo());
+        assert_eq!(app.doc.model().get(slab.id), Some(&slab));
+    }
+
+    #[test]
+    fn railing_paths_keep_elevations_and_check_the_existing_post_spacing() {
+        let mut app = test_app();
+        let level = app.doc.model().levels().next().unwrap().0.id;
+        for path in [
+            json!([[0, 0], [2, 2], [0, 2], [2, 0]]),
+            json!((0..=1000).map(|x| [x, 0]).collect::<Vec<_>>()),
+        ] {
+            refuse(
+                &mut app,
+                "create_railing",
+                json!({"level_id":level, "path":path}),
+                "path",
+            );
+        }
+        let rail = edit(
+            &mut app,
+            "create_railing",
+            json!({"level_id":level,"path":[[0,0],[2,0]]}),
+        );
+        let id = rail.id;
+        let closed = edit(
+            &mut app,
+            "update_railing",
+            json!({"element_id":id,
+            "path":[[0,0],[2,0],[2,2],[0,0]], "height":1.2}),
+        );
+        assert!(matches!(closed.kind, ElementKind::Railing(r) if r.path.len()==4 && r.height==1.2));
+        assert!(app.doc.undo());
+        assert_eq!(app.doc.model().get(id), Some(&rail));
+        app.doc
+            .edit(id, "Slope", |e| {
+                if let ElementKind::Railing(r) = &mut e.kind {
+                    r.path[1].z = 0.4;
+                    r.post_spacing = 0.2;
+                }
+            })
+            .unwrap();
+        for (path, reason) in [
+            (json!([[0, 0], [2, 2], [0, 2], [2, 0]]), "path"),
+            (json!([[0, 0], [2, 0], [2, 2], [0, 0], [2, 0]]), "path"),
+            (json!([[0, 0], [2100, 0]]), "posts"),
+            (json!([[0, 0], [2, 0], [3, 0]]), "sloping"),
+        ] {
+            refuse(
+                &mut app,
+                "update_railing",
+                json!({"element_id":id, "path":path, "height":1.2}),
+                reason,
+            );
+        }
+        let moved = edit(
+            &mut app,
+            "update_railing",
+            json!({"element_id":id,"path":[[0,1],[3,1]]}),
+        );
+        assert!(
+            matches!(moved.kind, ElementKind::Railing(r) if r.path[1].to_array() == [3.,1.,0.4])
+        );
     }
 }

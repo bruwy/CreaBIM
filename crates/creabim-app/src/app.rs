@@ -3358,6 +3358,21 @@ impl CreaBimApp {
         )
     }
 
+    fn can_clear_deleted(&self, shown: Option<u64>, now: u64) -> bool {
+        // A full upload resets preview_revision. Never clear a finished scene
+        // again while Delete is still the last command in the history.
+        shown != Some(now)
+            && self.preview_revision != Some(self.doc.model().revision())
+            && !self.delete_spans.is_empty()
+            && self.delete_preview.as_ref().is_some_and(|p| {
+                self.doc
+                    .undo_steps()
+                    .last()
+                    .is_some_and(|s| s.id == p.after)
+            })
+            && shown.is_some_and(|r| self.geometry_key.as_ref() == Some(&self.geometry_key_at(r)))
+    }
+
     fn rebuild_geometry(&mut self, rs: &egui_wgpu::RenderState) {
         // the grid lines are built with the model's buffers: a grid moved,
         // stretched or recoloured builds them again (MU74)
@@ -3383,17 +3398,7 @@ impl CreaBimApp {
         // On the first frame after a Delete the existing buffers are already
         // valid for everything that survived. Leave the worker snapshot for
         // the next frame, so it cannot postpone this feedback.
-        let deleted = self.delete_preview.as_ref().is_some_and(|p| {
-            self.doc
-                .undo_steps()
-                .last()
-                .is_some_and(|s| s.id == p.after)
-        });
-        if deleted
-            && self.preview_revision != Some(model.revision())
-            && !self.delete_spans.is_empty()
-            && shown.is_some_and(|r| self.geometry_key.as_ref() == Some(&self.geometry_key_at(r)))
-        {
+        if self.can_clear_deleted(shown, now) {
             if let Some(vp) = &self.viewport {
                 vp.clear_items(rs, &self.delete_spans, model);
                 self.scene.retain(|item| model.get(item.id).is_some());
@@ -17969,6 +17974,35 @@ pub(crate) fn band_insets(web: bool) -> egui::epaint::MarginF32 {
     } else {
         egui::epaint::MarginF32::default()
     }
+}
+
+#[test]
+fn delete_preview_stops_after_the_joined_scene_arrives() {
+    let mut app = test_app();
+    let old = app.doc.model().scene_revision();
+    let wall = app
+        .doc
+        .model()
+        .iter()
+        .find(|e| matches!(e.kind, ElementKind::Wall(_)))
+        .unwrap()
+        .id;
+    app.displayed_source = Some(creabim_geom::shared_scene(app.doc.model()));
+    app.geometry_key = Some(app.geometry_key_at(old));
+    app.delete_spans.push((wall, 0..3, 0..2));
+    app.selection.only(wall);
+    app.delete_selected();
+    let current = app.doc.model().scene_revision();
+    assert!(app.can_clear_deleted(Some(old), current));
+    app.preview_revision = Some(app.doc.model().revision());
+    assert!(!app.can_clear_deleted(Some(old), current));
+    app.geometry_key = Some(app.geometry_key_at(current));
+    app.preview_revision = None;
+    assert!(!app.can_clear_deleted(Some(current), current));
+    assert!(app.doc.undo());
+    assert!(!app.can_clear_deleted(Some(current), app.doc.model().scene_revision()));
+    assert!(app.doc.redo());
+    assert!(app.can_clear_deleted(Some(current), app.doc.model().scene_revision()));
 }
 
 /// The app round the sample house, for tests.

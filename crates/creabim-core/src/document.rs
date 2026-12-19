@@ -51,6 +51,7 @@ pub struct Document {
     alter_existing: bool,
     /// How many elements were altered so, since last asked.
     altered: usize,
+    batch_base: Option<u64>,
 }
 
 /// Settles what only the geometry can work out after each change, in the
@@ -92,11 +93,7 @@ impl Document {
             model,
             undo: undo.into_iter().map(Step::new).collect(),
             redo: redo.into_iter().map(Step::new).collect(),
-            working: None,
-            working_option: None,
-            hold_shared: false,
-            alter_existing: false,
-            altered: 0,
+            ..Self::default()
         })
     }
 
@@ -108,6 +105,36 @@ impl Document {
 
     pub fn model(&self) -> &Model {
         &self.model
+    }
+
+    /// Try edits in isolation with the same working settings and no past history.
+    pub fn begin_batch(&self) -> Self {
+        Self {
+            batch_base: Some(self.model.revision()),
+            working: self.working,
+            working_option: self.working_option,
+            hold_shared: self.hold_shared,
+            alter_existing: self.alter_existing,
+            ..Self::from_model(self.model.clone())
+        }
+    }
+
+    /// Replay the combined transaction on this model as one undo step.
+    /// The scratch edits already include phase and constraint adjustments.
+    pub fn commit_batch(&mut self, batch: Self, label: &str) -> Result<(), String> {
+        if batch.batch_base != Some(self.model.revision()) {
+            return Err("The batch does not match the current model revision".into());
+        }
+        let mut tx = Transaction::new(label);
+        for step in batch.undo {
+            tx.ops.extend(step.tx.ops);
+        }
+        if !tx.ops.is_empty() {
+            tx.apply(&mut self.model).map_err(|e| e.to_string())?;
+            self.altered += batch.altered;
+            self.push_step(tx);
+        }
+        Ok(())
     }
 
     /// The undo stack, oldest first; the next step to undo is last.
@@ -133,9 +160,13 @@ impl Document {
         }
         self.check_held(&tx)?;
         self.apply_settled(&mut tx)?;
+        self.push_step(tx);
+        Ok(())
+    }
+
+    fn push_step(&mut self, tx: Transaction) {
         self.undo.push(Step::new(tx));
         self.redo.clear();
-        Ok(())
     }
 
     /// The phase being worked in, which what is added from now on is

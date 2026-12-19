@@ -11,6 +11,45 @@ fn level() -> Element {
     )
 }
 
+#[test]
+fn batch_uses_its_source_revision_and_has_one_undo_step() {
+    let mut doc = Document::new();
+    let (l, other) = (level(), level());
+    let stale = doc.begin_batch();
+    let mut batch = doc.begin_batch();
+    batch.commit(Transaction::new("First").insert(l)).unwrap();
+    batch
+        .commit(Transaction::new("Second").insert(other))
+        .unwrap();
+    assert!(doc.model().is_empty());
+    let scratch_revision = batch.model().revision();
+    doc.commit_batch(batch, "Both").unwrap();
+    // A replay has its own revision. Installing the scratch model would reuse it.
+    assert_ne!(doc.model().revision(), scratch_revision);
+    assert!(doc.commit_batch(stale, "Stale").is_err());
+    assert!(doc.commit_batch(Document::new(), "Unrelated").is_err());
+    assert_eq!(doc.undo_label(), Some("Both"));
+    assert!(doc.undo() && doc.model().is_empty());
+    assert!(doc.redo() && doc.model().len() == 2);
+}
+
+#[test]
+fn matching_revision_does_not_bypass_transaction_validation() {
+    // The revision is skipped on disk, so two different models can start at zero.
+    let existing = level();
+    let model = Model::from_elements([existing.clone()]).unwrap();
+    let restored = serde_json::from_str(&model.to_json()).unwrap();
+    let mut doc = Document::from_model(restored);
+    let mut batch = Document::new().begin_batch();
+    assert_eq!(doc.model().revision(), batch.model().revision());
+    batch
+        .commit(Transaction::new("Duplicate").insert(existing))
+        .unwrap();
+    assert!(doc.commit_batch(batch, "Conflict").is_err());
+    assert_eq!(doc.model(), &model);
+    assert!(!doc.can_undo());
+}
+
 fn wall(level: ElementId) -> Element {
     Element::new(
         "Wall",

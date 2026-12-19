@@ -57,17 +57,31 @@ struct OpeningEdit {
 }
 
 fn check_opening_overlap(
-    doc: &creabim_core::Document,
+    app: &CreaBimApp,
     opening: &Opening,
     editing: Option<ElementId>,
 ) -> Result<(), String> {
-    let model = doc.model();
-    let option = match editing {
-        Some(id) => model.get(id).and_then(|e| e.phase.option),
-        None => doc.working_option(),
-    };
+    let model = app.doc.model();
     let list = phases::list(model);
-    let at = phases::stands_at(list, doc.working_phase());
+    let at = phases::stands_at(list, app.doc.working_phase());
+    let option = app.doc.working_option();
+    // Corrections apply from the original build phase. Only an alteration
+    // of existing work starts a new version here, as in phases::alter.
+    let (start, option) = match editing.and_then(|id| model.get(id)) {
+        None => (at, option),
+        Some(e) => {
+            let built = e
+                .phase
+                .built
+                .and_then(|id| phases::position(list, id))
+                .unwrap_or(0);
+            if app.alter_existing && e.phase.gone.is_none() && built < at {
+                (at, e.phase.option.or(option))
+            } else {
+                (built, e.phase.option)
+            }
+        }
+    };
     for e in model.iter() {
         let ElementKind::Opening(other) = &e.kind else {
             continue;
@@ -84,7 +98,7 @@ fn check_opening_overlap(
         });
         let gone = e.phase.gone.and_then(|id| phases::position(list, id));
         let removed_here = e.phase.gone_option.is_none() || e.phase.gone_option == option;
-        if separate || (removed_here && gone.is_some_and(|i| i <= at)) {
+        if separate || (removed_here && gone.is_some_and(|i| i <= start)) {
             continue;
         }
         return Err("Opening overlaps an existing opening in this wall".into());
@@ -95,7 +109,7 @@ fn check_opening_overlap(
 impl OpeningEdit {
     fn apply_geometry(
         &self,
-        doc: &creabim_core::Document,
+        app: &CreaBimApp,
         old: &Opening,
         opening: &mut Opening,
     ) -> Result<(), String> {
@@ -108,7 +122,7 @@ impl OpeningEdit {
             }
             return Ok(());
         }
-        let model = doc.model();
+        let model = app.doc.model();
         let Some(ElementKind::Wall(wall)) = model.get(opening.host).map(|e| &e.kind) else {
             return Err("Choose a wall-hosted opening".into());
         };
@@ -153,7 +167,7 @@ impl OpeningEdit {
         {
             return Err("The opening must fit within the clear wall span".into());
         }
-        check_opening_overlap(doc, opening, Some(self.element_id))?;
+        check_opening_overlap(app, opening, Some(self.element_id))?;
         if !wall.is_arc() && (opening.offset != old.offset || opening.width != old.width) {
             if let Some(id) = walls::opening_crosses_join(model, self.element_id, opening) {
                 if walls::opening_crosses_join(model, self.element_id, old) != Some(id) {
@@ -379,7 +393,7 @@ impl CreaBimApp {
             if !opening.sill.is_finite() || opening.sill + opening.height > wall_height + 1e-9 {
                 return Err("The opening must fit within its wall".into());
             }
-            check_opening_overlap(&self.doc, opening, None)?;
+            check_opening_overlap(self, opening, None)?;
         }
         let id = element.id;
         self.doc
@@ -410,7 +424,7 @@ impl CreaBimApp {
         if kind == OpeningKind::Hole && &updated != opening {
             return Err("A bare opening has no door or window details".into());
         }
-        edit.apply_geometry(&self.doc, opening, &mut updated)?;
+        edit.apply_geometry(self, opening, &mut updated)?;
         self.doc
             .edit(edit.element_id, label, |e| {
                 e.kind = ElementKind::Opening(updated)
@@ -816,6 +830,24 @@ mod tests {
             .commit(phases::move_to_option(app.doc.model(), &[window], Some(b)))
             .unwrap();
         reject(&mut app, "update_door", args, "overlap");
+    }
+
+    #[test]
+    fn correcting_a_door_cannot_overlap_a_window_in_an_earlier_phase() {
+        let mut app = test_app();
+        app.doc
+            .commit(phases::start(app.doc.model(), true).unwrap())
+            .unwrap();
+        app.placement = super::super::PlanPlacement::Hidden;
+        let window = named(&app, "GF Window 1.2");
+        let (tx, _) = phases::remove_from(app.doc.model(), &[window], Some(3));
+        app.doc.commit(tx).unwrap();
+        let args = json!({"element_id":named(&app, "Front Door"), "offset":6.6});
+        reject(&mut app, "update_door", args.clone(), "overlap");
+
+        app.alter_existing = true;
+        let edited = edit(&mut app, "update_door", args);
+        assert_eq!(edited.phase.built, Some(3));
     }
 
     #[test]

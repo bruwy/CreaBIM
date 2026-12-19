@@ -372,6 +372,52 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
         return live_call('update_window', args, document_id, expected_revision)
 
 
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_measure_room(document_id: str, expected_revision: int, element_id: str | None = None,
+                          level_id: str | None = None, at: list[float] | None = None) -> dict[str, Any]:
+        """Measure a room by ID or preview the enclosure around an XY point (level_id and at).
+        Returns net and gross areas in m², perimeter and height in m, outline and bounding IDs.
+        An open enclosure has null areas and perimeter. No model changes.
+        """
+        return live_call('measure_room', _supplied(element_id=element_id, level_id=level_id, at=at),
+                         document_id, expected_revision)
+
+
+    @mcp.tool(annotations=CREATE, structured_output=True)
+    def live_create_room(document_id: str, expected_revision: int, level_id: str,
+                         at: list[float] | None = None, boundary: list[list[float]] | None = None,
+                         name: str | None = None, number: str | None = None, height: float | None = None,
+                         floor_finish: str | None = None, wall_finish: str | None = None,
+                         ceiling_finish: str | None = None, occupancy: str | None = None,
+                         department: str | None = None) -> dict[str, Any]:
+        """Create a room and plan tags. Give at=[x,y] to follow walls and room separators or a
+        fixed boundary of 3–1000 XY corners without repeating the first. Units are metres.
+        Omit number for the next on this level and height to follow the ceiling or storey.
+        """
+        args = _supplied(level_id=level_id, at=at, boundary=boundary, name=name, number=number,
+                         height=height, floor_finish=floor_finish, wall_finish=wall_finish,
+                         ceiling_finish=ceiling_finish, occupancy=occupancy, department=department)
+        return live_call('create_room', args, document_id, expected_revision)
+
+
+    @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
+    def live_update_room(document_id: str, expected_revision: int, element_id: str,
+                         at: list[float] | None = None, boundary: list[list[float]] | None = None,
+                         name: str | None = None, number: str | None = None, height: float | None = None,
+                         auto_height: bool | None = None, floor_finish: str | None = None,
+                         wall_finish: str | None = None, ceiling_finish: str | None = None,
+                         occupancy: str | None = None, department: str | None = None) -> dict[str, Any]:
+        """Edit a room in place. Give at=[x,y] to follow walls or boundary to redraw it (metres).
+        Omit both to keep the shape. Use auto_height=true to clear a fixed height.
+        Empty strings clear finishes, occupancy or department. Measure again after editing.
+        """
+        args = _supplied(element_id=element_id, at=at, boundary=boundary, name=name, number=number,
+                         height=height, auto_height=auto_height, floor_finish=floor_finish,
+                         wall_finish=wall_finish, ceiling_finish=ceiling_finish,
+                         occupancy=occupancy, department=department)
+        return live_call('update_room', args, document_id, expected_revision)
+
+
     @mcp.tool(annotations=CREATE, structured_output=True)
     def live_create_slab(document_id: str, expected_revision: int, level_id: str,
                          boundary: list[list[float]], name: str | None = None,

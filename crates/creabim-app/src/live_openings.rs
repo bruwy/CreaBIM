@@ -280,12 +280,12 @@ struct RailingEdit {
     path: Option<Vec<DVec2>>,
 }
 
-fn in_bounds(p: &DVec2) -> bool {
+pub(super) fn in_bounds(p: &DVec2) -> bool {
     p.is_finite() && p.abs().max_element() <= 1e9
 }
 
 // Native edge crossing tests ignore shared endpoints.
-fn distinct_corners(points: &[DVec2]) -> bool {
+pub(super) fn distinct_corners(points: &[DVec2]) -> bool {
     points
         .iter()
         .enumerate()
@@ -339,7 +339,7 @@ fn check_railing_path(path: &[DVec2], post_spacing: f64) -> Result<(), String> {
     Ok(())
 }
 
-fn valid_name(name: &str) -> Result<(), String> {
+pub(super) fn valid_name(name: &str) -> Result<(), String> {
     if name.trim().is_empty() {
         Err("Name must not be empty".into())
     } else {
@@ -355,6 +355,8 @@ pub(super) fn operation(command: &str) -> Option<Operation> {
         "update_opening" => {
             |app, args| app.update_live_opening(args, OpeningKind::Hole, "Edit wall opening")
         }
+        "create_room" => |app, args| super::live_rooms::edit(&mut app.doc, args, true),
+        "update_room" => |app, args| super::live_rooms::edit(&mut app.doc, args, false),
         "create_slab" => |app, args| {
             app.live_create_slab(serde_json::from_value(args).map_err(|e| e.to_string())?)
         },
@@ -995,6 +997,90 @@ mod tests {
             assert!(error.contains("overlap"));
             assert_eq!(app.doc.model().revision(), revision);
         }
+    }
+
+    #[test]
+    fn live_room_outline_tags_and_edits_undo_together() {
+        let mut app = test_app();
+        let level = app.doc.model().levels().next().unwrap().0.id;
+        let count = app.doc.model().len();
+        let k = 80.;
+        let args = json!({"level_id":level, "name":"Study", "number":"A01", "height":2.6,
+            "boundary":[[k,k],[k,k+3.],[k+4.,k+3.],[k+4.,k]], "floor_finish":"Oak"});
+        let room = edit(&mut app, "create_room", args.clone());
+        let id = room.id;
+        let model = app.doc.model();
+        assert!(model
+            .iter()
+            .any(|e| matches!(&e.kind, ElementKind::Tag(t) if t.host == id)));
+        let doc = app.live_document_id.clone();
+        let rev = model.revision();
+        let by_id = json!({"element_id":id});
+        let m = app
+            .live_command("measure_room", by_id.clone(), Some(&doc), Some(rev))
+            .unwrap();
+        assert_eq!(m["area_m2"], 12.);
+        assert_eq!(m["perimeter_m"], 14.);
+        assert_eq!(m["height_m"], 2.6);
+        assert!(app
+            .live_command("create_room", args, Some(&doc), Some(rev))
+            .is_err());
+        for bad in [
+            by_id.clone(),
+            json!({"element_id":id, "height":0}),
+            json!({"element_id":id, "at":[-50,-50]}),
+            json!({"element_id":id, "boundary":[[0,0],[4,4],[4,0],[0,3]]}),
+            json!({"element_id":id, "boundary":[[0,0],[4,0],[0,3],[0,0]]}),
+            json!({"element_id":id, "boundary":[[0,0],[1.1e9,0],[0,3]]}),
+        ] {
+            assert!(app
+                .live_command("update_room", bad, Some(&doc), Some(rev))
+                .is_err());
+        }
+        assert_eq!(app.doc.model().revision(), rev);
+        let updated = edit(
+            &mut app,
+            "update_room",
+            json!({"element_id":id, "name":"Office",
+            "auto_height":true, "boundary":[[30,30],[34,30],[34,31],[31,31],[31,34],[30,34]]}),
+        );
+        assert_eq!(updated.id, id);
+        assert!(
+            matches!(&updated.kind, ElementKind::Room(r) if r.number == "A01"
+            && r.floor_finish == "Oak" && r.height.is_none() && polygon::contains(&r.boundary,r.at))
+        );
+        assert_eq!(creabim_core::room::area(app.doc.model(), id), 7.);
+        assert!(app
+            .live_command("measure_room", by_id, Some(&doc), Some(rev))
+            .is_err());
+        assert!(app.doc.undo());
+        assert_eq!(app.doc.model().get(id), Some(&room));
+        assert!(app.doc.undo());
+        assert_eq!(app.doc.model().len(), count);
+    }
+
+    #[test]
+    fn live_room_measurement_follows_walls_and_deducts_shafts() {
+        let mut app = test_app();
+        app.load_model(creabim_core::starter::starter_house());
+        let model = app.doc.model();
+        let landing = model.iter().find(|e| e.name == "Landing").unwrap().id;
+        let level = model.levels().next().unwrap().0.id;
+        let rev = model.revision();
+        let doc = app.live_document_id.clone();
+        let mut measure = |args| {
+            app.live_command("measure_room", args, Some(&doc), Some(rev))
+                .unwrap()
+        };
+        let m = measure(json!({"element_id":landing}));
+        assert!(
+            (m["gross_area_m2"].as_f64().unwrap() - m["area_m2"].as_f64().unwrap() - 4.75).abs()
+                < 1e-8
+        );
+        let open = measure(json!({"level_id":level, "at":[-50,-50]}));
+        assert_eq!(open["enclosed"], false);
+        assert!(open["area_m2"].is_null() && open["perimeter_m"].is_null());
+        assert_eq!(app.doc.model().revision(), rev);
     }
 
     #[test]

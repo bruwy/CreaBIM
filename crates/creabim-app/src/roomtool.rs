@@ -33,7 +33,7 @@ impl Space {
 
 /// A point well inside `poly`: its middle when that is inside, else the
 /// middle of its first triangle.
-fn inside_point(poly: &[DVec2]) -> DVec2 {
+pub(crate) fn inside_point(poly: &[DVec2]) -> DVec2 {
     let middle = poly.iter().copied().sum::<DVec2>() / poly.len().max(1) as f64;
     if creabim_core::polygon::contains(poly, middle) {
         return middle;
@@ -61,46 +61,37 @@ pub fn room_at(model: &Model, level: ElementId, p: DVec2) -> Option<ElementId> {
         .map(|e| e.id)
 }
 
-/// A new room with its next number, and a tag for it at its point in each
-/// of its level's plans (not its ceiling plans).
-fn room_with_tags(model: &Model, r: Room) -> (Element, Vec<Element>) {
+/// Insert a room and its tags in the level's floor plans in one undo step.
+pub(crate) fn commit_room(
+    doc: &mut Document,
+    mut r: Room,
+    name: &str,
+    label: &str,
+) -> Result<ElementId, ModelError> {
+    let model = doc.model();
     let level = r.level;
-    let mut r = r;
-    r.number = room::next_number(model, level);
-    let room = Element::new("Room", ElementKind::Room(r));
+    if r.number.is_empty() {
+        r.number = room::next_number(model, level);
+    }
+    let room = Element::new(name, ElementKind::Room(r));
+    let id = room.id;
+    let mut tx = Transaction::new(label).insert(room);
     let style = model
         .iter()
         .find(|e| e.name == "Room name" && matches!(e.kind, ElementKind::TextStyle(_)))
         .map(|e| e.id);
-    let tags = creabim_core::levels::plan_views(model, level)
+    for view in creabim_core::levels::plan_views(model, level)
         .into_iter()
         .filter(|v| {
             matches!(model.get(*v).map(|e| &e.kind),
                 Some(ElementKind::View(v)) if matches!(v.kind, ViewKind::Plan { .. }) && !v.ceiling_plan)
         })
-        .map(|v| {
-            let mut t = Tag::new(v, room.id, DVec2::ZERO);
-            t.style = style;
-            Element::new("Room tag", ElementKind::Tag(t))
-        })
-        .collect();
-    (room, tags)
-}
-
-fn commit_room(
-    doc: &mut Document,
-    r: Room,
-    label: &str,
-    selection: &mut Selection,
-) -> Result<ElementId, ModelError> {
-    let (room, tags) = room_with_tags(doc.model(), r);
-    let id = room.id;
-    let mut tx = Transaction::new(label).insert(room);
-    for t in tags {
-        tx = tx.insert(t);
+    {
+        let mut tag = Tag::new(view, id, DVec2::ZERO);
+        tag.style = style;
+        tx = tx.insert(Element::new("Room tag", ElementKind::Tag(tag)));
     }
     doc.commit(tx)?;
-    selection.only(id);
     Ok(id)
 }
 
@@ -119,7 +110,8 @@ pub fn drawn(
             if creabim_core::polygon::signed_area2(&r.boundary) < 0.0 {
                 r.boundary.reverse();
             }
-            let id = commit_room(doc, r, "Draw room", selection)?;
+            let id = commit_room(doc, r, "Room", "Draw room")?;
+            selection.only(id);
             let units = doc.model().units();
             Ok(format!(
                 "Room {} added with the outline you drew ({}). Name it in Properties. Ctrl+Z to undo.",
@@ -176,7 +168,8 @@ pub fn fill(
             let Some(shape) = room::enclosed(model, level, p) else {
                 return Ok("Not closed: the walls and room separators here leave a gap (shown in red). Close it, or draw the room's outline (1 Polygon, 2 Rectangle, 4 From sketch).".into());
             };
-            let id = commit_room(doc, Room::new(level, p), "Place room", selection)?;
+            let id = commit_room(doc, Room::new(level, p), "Room", "Place room")?;
+            selection.only(id);
             Ok(format!(
                 "Room {} added: {}, to the walls' inner faces. It follows them when they move. Name it in Properties. Ctrl+Z to undo.",
                 number_of(doc.model(), id),

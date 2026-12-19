@@ -45,11 +45,24 @@ class LiveElementEditsTest(unittest.IsolatedAsyncioTestCase):
             ('get_element', 'get_element', document, {'element_id': 'wall'}),
             ('move_element', 'move_element', edit, {'element_id': 'wall', 'delta': [2, 3, 0]}),
             ('delete_element', 'delete_element', edit, {'element_id': 'wall'}),
+            ('set_selection', 'set_selection', edit, {'element_ids': ['wall'], 'mode': 'add'}),
+            ('zoom_to_elements', 'zoom_to_elements', edit, {'element_ids': ['a', 'b']}),
+            ('highlight_elements', 'highlight_elements', edit, {'element_ids': ['wall']}),
+            ('highlight_elements', 'highlight_elements', edit, {'element_ids': []}),
+            ('isolate_elements', 'isolate_elements', edit, {'element_ids': ['wall']}),
+            ('clear_isolation', 'clear_isolation', edit, {}),
             ('undo', 'undo', edit, {}),
         )
         async with bridge, stdio_client(params) as (reader, writer):
             async with ClientSession(reader, writer) as client:
                 await client.initialize()
+                for args, expected in (
+                    ({'element_ids': ['a']}, {'element_ids': ['a'], 'mode': 'replace'}),
+                    ({'mode': 'clear'}, {'element_ids': [], 'mode': 'clear'}),
+                ):
+                    result = await client.call_tool('live_set_selection', {**edit, **args})
+                    self.assertFalse(result.isError, result)
+                    self.assertEqual(requests[-1]['args'], expected)
                 tools = {tool.name: tool for tool in (await client.list_tools()).tools}
                 for action in ('get_context', 'get_selection', 'query_elements',
                                'get_elements', 'get_element'):

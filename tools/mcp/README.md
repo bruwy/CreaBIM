@@ -107,6 +107,18 @@ Use the `document_id` and current `expected_revision` from `live_inspect(kind="R
 
 Area and perimeter follow the geometry. For example, a boundary of `[[0,0],[4,0],[4,3],[0,3]]` gives 12 m² gross and a 14 m perimeter. Measure with the returned room ID and revision after an edit.
 
+### Selection and visibility
+
+Get the open document's `document_id`, `revision` and element IDs with `live_inspect`. Pass the revision as `expected_revision`. These commands change the window only. They leave the model, undo history and saved state alone. Finish any active edit or drag first.
+
+- `live_set_selection` accepts `mode` values `replace` (default), `add`, `remove` and `clear`. Replace and add follow Select All. A hidden element, level, view or other unselectable ID rejects the whole request. Omit `element_ids` for `clear`. The result includes `selection_count` and `active_element_id`.
+- `live_zoom_to_elements` frames visible geometry in the focused drawing or 3D view. Check `framed_count` for a partial match. If nothing can be framed, the camera stays put and the request fails.
+- `live_highlight_elements` lights the targets where drawn for five seconds. Pass `[]` to stop early. It leaves the actual selection alone.
+- `live_isolate_elements` uses native isolation, including hosts and direct dependents. Repeat to change the targets.
+- `live_clear_isolation` restores the visibility from before the first isolation. It returns `restored: false` if no live isolation remains. Manual hide, isolate and show commands take over from live isolation.
+
+Supply 1–200 distinct `element_ids` per request, except when clearing. For example, zoom to a wall and highlight it with the same IDs and revision. Only `live_set_selection` changes what a subsequent user edit will act on.
+
 ### Doors, windows, slabs, stairs and railings
 
 - `live_create_door` and `live_create_window` take a host `wall_id`. Choose a door or window type from `live_inspect` and pass the center measured from the wall start. For explicit dimensions, pass `name`, `offset` to the near edge from the wall start, `width`, `height` and `sill`.

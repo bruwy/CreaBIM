@@ -1794,6 +1794,10 @@ impl CreaBimApp {
 impl CreaBimApp {
     /// `/`: the selection alone, and back again.
     fn toggle_isolate(&mut self) {
+        #[cfg(feature = "live-mcp")]
+        if self.restore_live_isolation() {
+            return;
+        }
         if !self.hidden.is_empty() {
             self.hidden.clear();
             self.hidden_rev += 1;

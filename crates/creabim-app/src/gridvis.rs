@@ -2172,7 +2172,7 @@ impl CreaBimApp {
         // selected: bold in the selection's colour, as the plans and the
         // section marks show it (MU74)
         for (id, g, _) in self.shown_grids_3d() {
-            if self.selection.contains(id) {
+            if self.plan.draw_selected(&self.selection, id) {
                 self.paint_grid_3d(painter, project, &g, crate::planview::accent_selected());
             }
         }
@@ -2181,7 +2181,7 @@ impl CreaBimApp {
             if !painter.clip_rect().expand(20.0).contains(c) {
                 continue;
             }
-            let selected = self.selection.contains(id);
+            let selected = self.plan.draw_selected(&self.selection, id);
             let pointed = lit == Some(id) && !selected;
             let ring = if selected {
                 crate::planview::accent_selected()

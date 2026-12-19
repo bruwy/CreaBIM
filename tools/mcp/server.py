@@ -484,5 +484,45 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
         return live_call('update_railing', args, document_id, expected_revision)
 
 
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_get_summary() -> dict[str, Any]:
+        """Get the open document ID, path, revision, unsaved state and counts by kind."""
+        return live_call('get_summary', {})
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_get_properties(document_id: str, expected_revision: int, element_ids: list[str],
+                            fields: list[str]) -> dict[str, Any]:
+        """Read selected fields for 1–200 IDs. Inapplicable fields are null.
+
+        Fields are name, kind, mark, ifc_class, level_id, type_id, material_id (direct),
+        length_m, height_m, width_m, thickness_m, depth_m and elevation_m.
+        Automatic storey or ceiling heights for columns, stairs and rooms are null.
+        """
+        return live_call('get_properties', {'element_ids': element_ids, 'fields': fields},
+                         document_id, expected_revision)
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_get_relationships(document_id: str, expected_revision: int, element_id: str,
+                               offset: int | None = None, limit: int | None = None) -> dict[str, Any]:
+        """List direct references and a page of direct dependents (up to 200 IDs)."""
+        return live_call('get_relationships', _supplied(element_id=element_id, offset=offset, limit=limit),
+                         document_id, expected_revision)
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_aggregate(document_id: str, expected_revision: int, kind: str | None = None,
+                       level_id: str | None = None, type_id: str | None = None,
+                       field: str | None = None, group_by: str | None = None,
+                       offset: int | None = None, limit: int | None = None) -> dict[str, Any]:
+        """Count matches, optionally grouped by kind, level_id, type_id or direct material_id.
+
+        For sum and average pass length_m, height_m, width_m, thickness_m, depth_m or
+        elevation_m as field. Average uses value_count, skipping nulls including automatic
+        storey or ceiling heights for columns, stairs and rooms. Pages hold up to 200 groups.
+        """
+        args = _supplied(kind=kind, level_id=level_id, type_id=type_id, field=field,
+                         group_by=group_by, offset=offset, limit=limit)
+        return live_call('aggregate', args, document_id, expected_revision)
+
+
 if __name__ == '__main__':
     mcp.run(transport='stdio')

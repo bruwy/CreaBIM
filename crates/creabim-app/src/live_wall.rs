@@ -7,6 +7,9 @@ use glam::DVec2;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+#[path = "live_reports.rs"]
+mod live_reports;
+
 #[path = "live_openings.rs"]
 mod live_openings;
 #[path = "live_rooms.rs"]
@@ -146,7 +149,8 @@ impl CreaBimApp {
         let read_only = matches!(
             request.command.as_str(),
             "inspect_document" | "get_element" | "measure_room"
-        ) || live_query::handles(&request.command);
+        ) || live_query::handles(&request.command)
+            || live_reports::handles(&request.command);
         let result = if !read_only && interacting() {
             Err("Finish the current interaction in CreaBIM before editing".into())
         } else {
@@ -179,6 +183,19 @@ impl CreaBimApp {
                 self.guard_live_revision(document_id, expected_revision)?;
             }
             return self.live_query(command, args);
+        }
+        if live_reports::handles(command) {
+            if command != "get_summary" {
+                self.guard_live_revision(document_id, expected_revision)?;
+            }
+            let mut result = live_reports::execute(self.doc.model(), command, args)?;
+            if command == "get_summary" {
+                result["project_path"] = json!(self.path);
+                result["unsaved"] = json!(self.unsaved());
+            }
+            result["document_id"] = json!(self.live_document_id);
+            result["revision"] = json!(self.doc.model().revision());
+            return Ok(result);
         }
         if let Some(edit) = live_openings::operation(command) {
             self.guard_live_edit(document_id, expected_revision)?;

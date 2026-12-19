@@ -633,7 +633,8 @@ pub fn clamp_opening(model: &Model, o: &mut Opening) {
     }
     let (lo, hi) = clear_span(model, o.host);
     if hi - lo >= o.width - 1e-9 {
-        o.offset = o.offset.clamp(lo, hi - o.width);
+        // At an exact fit, subtraction can round just below the left jamb.
+        o.offset = o.offset.clamp(lo, (hi - o.width).max(lo));
     } else {
         o.offset = o.offset.clamp(0.0, (w.length() - o.width).max(0.0));
     }
@@ -1092,6 +1093,23 @@ mod widen_tests {
         o.width = 1.2;
         clamp_opening(&m, &mut o);
         assert!((o.offset + o.width - 5.9).abs() < 1e-9, "{}", o.offset);
+    }
+
+    #[test]
+    fn a_door_exactly_fits_the_clear_span() {
+        let (mut m, host, mut o) = wall_and_door(0.0);
+        let mut a = m.get(host).unwrap().clone();
+        let ElementKind::Wall(w) = &mut a.kind else {
+            unreachable!()
+        };
+        w.end = DVec2::X;
+        let corner = Wall::new(w.level, DVec2::ZERO, DVec2::Y, 0.2, 2.7);
+        m.replace(a).unwrap();
+        m.insert(Element::new("Corner", ElementKind::Wall(corner)))
+            .unwrap();
+        assert_eq!(clear_span(&m, host), (0.1, 1.0));
+        clamp_opening(&m, &mut o);
+        assert_eq!(o.offset, 0.1);
     }
 
     #[test]

@@ -166,7 +166,9 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
     @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
     def live_delete_element(document_id: str, expected_revision: int,
                             element_id: str) -> dict[str, Any]:
-        """Delete a wall, opening, column or beam with no dependent elements."""
+        """Delete a wall, opening, column or beam with no dependents (deleted_id).
+        Earlier phases and other options keep it when only taken down (taken_down_id).
+        """
         return live_call('delete_element', {'element_id': element_id},
                          document_id, expected_revision)
 

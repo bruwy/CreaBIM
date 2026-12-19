@@ -1,7 +1,7 @@
 //! Live MCP element discovery and undoable edits.
 
 use creabim_core::{
-    Document, Element, ElementId, ElementKind, Op, Opening, Profile, Transaction, Xform,
+    phases, Document, Element, ElementId, ElementKind, Op, Opening, Profile, Transaction, Xform,
 };
 use glam::{DVec2, DVec3};
 use serde::de::DeserializeOwned;
@@ -82,7 +82,7 @@ fn check_rigid_outline(before: &[DVec2], after: &[DVec2]) -> Result<(), String> 
     Ok(())
 }
 
-fn openings_overlap(a: &Opening, b: &Opening) -> bool {
+pub(super) fn openings_overlap(a: &Opening, b: &Opening) -> bool {
     a.host == b.host
         && a.offset < b.offset + b.width - 1e-9
         && a.offset + a.width > b.offset + 1e-9
@@ -300,11 +300,7 @@ pub(super) fn execute(doc: &mut Document, command: &str, args: Value) -> Result<
         }
         "delete_element" => {
             let a: ElementArgs = parse(args)?;
-            let e = doc
-                .model()
-                .get(a.element_id)
-                .ok_or("Element not found")?
-                .clone();
+            let e = doc.model().get(a.element_id).ok_or("Element not found")?;
             if !matches!(
                 e.kind,
                 ElementKind::Wall(_)
@@ -321,10 +317,28 @@ pub(super) fn execute(doc: &mut Document, command: &str, args: Value) -> Result<
                     dependents.len()
                 ));
             }
-            let mut tx = Transaction::new("Delete element (MCP)");
-            tx.ops.push(Op::Remove(e));
+            let phase = doc.working_phase();
+            let option = doc.working_option();
+            let list = phases::list(doc.model());
+            let at = phases::stands_at(list, phase);
+            if !matches!(
+                phases::reads(list, e.phase, at, option.as_slice()),
+                phases::Status::Existing | phases::Status::New
+            ) {
+                return Err("The element is not standing in the working phase and option".into());
+            }
+            let (mut tx, taken) = phases::remove_from_option(doc.model(), &[e.id], phase, option);
+            if tx.ops.is_empty() {
+                return Err("The element is already marked for removal".into());
+            }
+            let (label, key) = if taken > 0 {
+                ("Take down element (MCP)", "taken_down_id")
+            } else {
+                ("Delete element (MCP)", "deleted_id")
+            };
+            tx.label = label.into();
             doc.commit(tx).map_err(|e| e.to_string())?;
-            Ok(json!({"deleted_id": a.element_id}))
+            Ok(json!({(key): a.element_id}))
         }
         "undo" => {
             let label = doc.undo_label().ok_or("Nothing to undo")?.to_owned();

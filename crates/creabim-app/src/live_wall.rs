@@ -311,6 +311,43 @@ mod tests {
     }
 
     #[test]
+    fn live_delete_preserves_earlier_phases_and_other_options() {
+        use creabim_core::phases::{self, Status};
+
+        let mut app = test_app();
+        let wall = create_live_wall(&mut app).unwrap();
+        app.doc
+            .commit(phases::start(app.doc.model(), true).unwrap())
+            .unwrap();
+        let (tx, [a, b]) = phases::add_question(app.doc.model(), "Extension").unwrap();
+        app.doc.commit(tx).unwrap();
+        app.placement = PlanPlacement::Hidden;
+        app.set_phase(PhaseOf::Window3d, 3);
+        for in_option in [false, true] {
+            app.set_option(PhaseOf::Window3d, b, in_option);
+            let doc = app.live_document_id.clone();
+            let reply = app
+                .live_command(
+                    "delete_element",
+                    json!({"element_id": wall.id}),
+                    Some(&doc),
+                    Some(app.doc.model().revision()),
+                )
+                .unwrap();
+            let status = |phase, option| {
+                phases::statuses(app.doc.model(), Some(phase), &[option], &[])[&wall.id]
+            };
+            assert_eq!(status(1, b), Status::New);
+            assert_eq!(status(2, b), Status::TakenDown);
+            assert_eq!(status(3, b), Status::Absent);
+            assert_eq!(status(3, a) == Status::Existing, in_option);
+            assert_eq!(reply["taken_down_id"], json!(wall.id));
+            assert!(app.doc.undo());
+            assert_eq!(app.doc.model().get(wall.id), Some(&wall));
+        }
+    }
+
+    #[test]
     fn live_wall_uses_the_active_views_phase() {
         use crate::areas::Node;
 

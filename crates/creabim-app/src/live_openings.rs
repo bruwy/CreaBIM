@@ -1,10 +1,10 @@
-use super::CreaBimApp;
+use super::{live_edit, CreaBimApp};
 use crate::planview::{self, PlanState, Tool};
 use crate::selection::Selection;
 use crate::{memberstool, outline};
 use creabim_core::{
-    polygon, walls, Element, ElementId, ElementKind, Model, Opening, OpeningFrame, OpeningKind,
-    Slab, Transaction, TypeCategory,
+    phases, polygon, walls, Element, ElementId, ElementKind, Model, Opening, OpeningFrame,
+    OpeningKind, Slab, Transaction, TypeCategory,
 };
 use glam::DVec2;
 use serde::Deserialize;
@@ -256,22 +256,36 @@ impl CreaBimApp {
                     roof_build: Default::default(),
                     arrangement: None,
                 };
-                if model.iter().any(|e| {
-                    matches!(&e.kind, ElementKind::Opening(other)
-                        if other.host == host && r.offset < other.offset + other.width - 1e-9
-                            && r.offset + r.width > other.offset + 1e-9
-                            && r.sill < other.sill + other.height - 1e-9
-                            && r.sill + r.height > other.sill + 1e-9
-                    )
-                }) {
-                    return Err("Opening overlaps an existing opening in this wall".into());
-                }
                 Element::new(r.name, ElementKind::Opening(opening))
             }
         };
         if let ElementKind::Opening(opening) = &element.kind {
             if !opening.sill.is_finite() || opening.sill + opening.height > wall_height + 1e-9 {
                 return Err("The opening must fit within its wall".into());
+            }
+            let option = self.doc.working_option();
+            let list = phases::list(model);
+            let at = phases::stands_at(list, self.doc.working_phase());
+            for e in model.iter() {
+                let ElementKind::Opening(other) = &e.kind else {
+                    continue;
+                };
+                if !live_edit::openings_overlap(opening, other) {
+                    continue;
+                }
+                // Only sibling options are mutually exclusive. Shared work and
+                // answers to independent questions can coexist.
+                let separate = option.zip(e.phase.option).is_some_and(|(a, b)| {
+                    a != b
+                        && phases::option(model, a)
+                            .is_some_and(|(q, _)| q.options.iter().any(|o| o.id == b))
+                });
+                let gone = e.phase.gone.and_then(|id| phases::position(list, id));
+                let removed_here = e.phase.gone_option.is_none() || e.phase.gone_option == option;
+                if separate || (removed_here && gone.is_some_and(|i| i <= at)) {
+                    continue;
+                }
+                return Err("Opening overlaps an existing opening in this wall".into());
             }
         }
         let id = element.id;
@@ -513,6 +527,59 @@ mod tests {
             .unwrap_or_else(|error| panic!("{command}: {error}"));
         assert_eq!(app.doc.undo_steps().len(), before + 1, "{command}");
         serde_json::from_value(reply["element"].clone()).unwrap()
+    }
+
+    #[test]
+    fn live_typed_openings_cannot_overlap_in_the_same_option() {
+        use crate::app::{phasesui::PhaseOf, PlanPlacement};
+        let mut app = test_app();
+        app.load_model(creabim_core::sample::typed_house());
+        let info = app
+            .live_command("inspect_document", json!({}), None, None)
+            .unwrap();
+        let wall = edit(
+            &mut app,
+            "create_wall",
+            json!({
+                "level_id": info["levels"][0]["id"], "start": [80, 80], "end": [86, 80]
+            }),
+        );
+        let args = json!({"wall_id": wall.id, "center": 2.0, "opening_type_id": info["door_types"][0]["id"]});
+        let old_door = edit(&mut app, "create_door", args.clone());
+        app.doc
+            .commit(phases::start(app.doc.model(), true).unwrap())
+            .unwrap();
+        let (tx, options) = phases::add_question(app.doc.model(), "Doors").unwrap();
+        app.doc.commit(tx).unwrap();
+        app.placement = PlanPlacement::Hidden;
+        app.set_phase(PhaseOf::Window3d, 3);
+        // The wall stays protected. Only the door is taken down for replacement.
+        let mut delete = |id| {
+            app.live_command(
+                "delete_element",
+                json!({"element_id": id}),
+                info["document_id"].as_str(),
+                Some(app.doc.model().revision()),
+            )
+        };
+        assert!(delete(wall.id).unwrap_err().contains("dependent"));
+        assert!(delete(old_door.id).unwrap()["taken_down_id"].is_string());
+        for option in options {
+            app.set_option(PhaseOf::Window3d, option, true);
+            let door = edit(&mut app, "create_door", args.clone());
+            assert_eq!(door.phase.option, Some(option));
+            let revision = app.doc.model().revision();
+            let error = app
+                .live_command(
+                    "create_door",
+                    args.clone(),
+                    info["document_id"].as_str(),
+                    Some(revision),
+                )
+                .unwrap_err();
+            assert!(error.contains("overlap"));
+            assert_eq!(app.doc.model().revision(), revision);
+        }
     }
 
     #[test]

@@ -127,6 +127,22 @@ Use `live_get_element` to read the current geometry. Supply complete XY lists fo
 
 Limit edits to 1,000 points per railing path or slab outline including holes. Consecutive railing points must be at least 0.05 m apart.
 
+### Preview and apply edits
+
+Pass `document_id`, `expected_revision` and the same `edits` array to both tools. For example, to move two independent walls together, substitute their UUIDs in this array.
+
+```json
+[
+  {"command":"move_element","args":{"element_id":"first-wall-id","delta":[0,0.25,0]}},
+  {"command":"move_element","args":{"element_id":"second-wall-id","delta":[0,0.25,0]}}
+]
+```
+
+Use 1–100 create, update, move or delete commands in order. Omit the `live_` prefix and the individual document and revision arguments. Use existing IDs. Reads, undo and nested batches are rejected.
+
+1. `live_validate_edit` tries the edits on a temporary model with the active phase and option. It returns `conflict_count` and the first 50 new findings for blocked openings or swings, overlapping straight walls, coincident copies and wall layer gaps or overlaps. IDs created during preview are temporary. Preview leaves the document and history alone.
+2. Review the findings. Repeat the preview if the view, phase, option or revision changes. `live_batch_edit` runs the edits as one undo step and returns compact `results` in input order. A rejected edit cancels the whole batch. Conflict findings are advisory. After a connection failure, inspect the document before retrying.
+
 ## Test
 
 ```sh

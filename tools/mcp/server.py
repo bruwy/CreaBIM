@@ -484,5 +484,28 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
         return live_call('update_railing', args, document_id, expected_revision)
 
 
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_validate_edit(document_id: str, expected_revision: int,
+                           edits: list[dict[str, Any]]) -> dict[str, Any]:
+        """Preview 1–100 edits without saving or changing history. Report up to 50 new conflicts.
+
+        Use the same edits as live_batch_edit. Created IDs are temporary. Invalid edits
+        raise an error. Review conflicts before applying the edits at the same revision.
+        """
+        return live_call('validate_edit', {'edits': edits}, document_id, expected_revision)
+
+    @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
+    def live_batch_edit(document_id: str, expected_revision: int,
+                        edits: list[dict[str, Any]]) -> dict[str, Any]:
+        """Apply 1–100 edits as one undo step. A rejected edit cancels the batch.
+
+        Each edit is {"command":"move_element","args":{"element_id":"…","delta":[1,0,0]}}.
+        Use create_*, update_*, move_element or delete_element without the live_ prefix
+        or per-edit guards. Preview conflicts separately with live_validate_edit.
+        On connection failure inspect the model before retrying.
+        """
+        return live_call('batch_edit', {'edits': edits}, document_id, expected_revision)
+
+
 if __name__ == '__main__':
     mcp.run(transport='stdio')

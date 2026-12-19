@@ -7,6 +7,10 @@ use glam::DVec2;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+#[path = "live_batch.rs"]
+mod live_batch;
+#[path = "live_checks.rs"]
+mod live_checks;
 #[path = "live_openings.rs"]
 mod live_openings;
 #[path = "live_rooms.rs"]
@@ -180,28 +184,7 @@ impl CreaBimApp {
             }
             return self.live_query(command, args);
         }
-        if let Some(edit) = live_openings::operation(command) {
-            self.guard_live_edit(document_id, expected_revision)?;
-            self.use_active_wall_phase()?;
-            let id = edit(self, args)?;
-            self.drop_stale_selection();
-            self.status = format!("MCP: {command}");
-            let model = self.doc.model();
-            return Ok(json!({
-                "id": id, "element": model.get(id), "document_id": self.live_document_id,
-                "revision": model.revision(),
-            }));
-        }
-
         let model = self.doc.model();
-        if live_structure::handles(command) {
-            self.guard_live_edit(document_id, expected_revision)?;
-            self.use_active_wall_phase()?;
-            let mut result = live_structure::execute(&mut self.doc, command, args)?;
-            result["document_id"] = json!(self.live_document_id);
-            result["revision"] = json!(self.doc.model().revision());
-            return Ok(result);
-        }
         if command == "measure_room" {
             self.guard_live_revision(document_id, expected_revision)?;
             let mut result = live_rooms::measure(model, args)?;
@@ -242,39 +225,60 @@ impl CreaBimApp {
                 Ok(result)
             });
         }
+        let mut result = if command == "get_element" {
+            if document_id != Some(self.live_document_id.as_str()) {
+                return Err("The active document changed; inspect it before continuing".into());
+            }
+            live_edit::execute(&mut self.doc, command, args)?
+        } else {
+            self.guard_live_edit(document_id, expected_revision)?;
+            match command {
+                "validate_edit" | "batch_edit" => {
+                    self.live_batch(args, command == "validate_edit")?
+                }
+                "undo" => live_edit::execute(&mut self.doc, command, args)?,
+                _ => {
+                    self.use_active_wall_phase()?;
+                    self.live_model_edit(command, args)?
+                }
+            }
+        };
+        if !matches!(command, "get_element" | "validate_edit") {
+            self.drop_stale_selection();
+            self.status = format!("MCP: {command}");
+        }
         if matches!(
             command,
             "get_element" | "move_element" | "delete_element" | "undo"
         ) {
-            if command == "get_element" {
-                if document_id != Some(self.live_document_id.as_str()) {
-                    return Err("The active document changed; inspect it before continuing".into());
-                }
-            } else {
-                self.guard_live_edit(document_id, expected_revision)?;
-                if command != "undo" {
-                    self.use_active_wall_phase()?;
-                }
-            }
-            let mut result = live_edit::execute(&mut self.doc, command, args)?;
-            if command != "get_element" {
-                self.drop_stale_selection();
-                self.status = format!("MCP: {command}");
-            }
-            let result_fields = result.as_object_mut().ok_or("Invalid command result")?;
-            result_fields.extend([
-                ("document_id".into(), json!(self.live_document_id)),
-                ("revision".into(), json!(self.doc.model().revision())),
-                ("project_path".into(), json!(self.path)),
-                ("unsaved".into(), json!(self.unsaved())),
-            ]);
-            return Ok(result);
+            result["project_path"] = json!(self.path);
+            result["unsaved"] = json!(self.unsaved());
         }
-        if command != "create_wall" {
-            return Err("Unknown live MCP command".into());
-        }
-        self.guard_live_edit(document_id, expected_revision)?;
+        result["document_id"] = json!(self.live_document_id);
+        result["revision"] = json!(self.doc.model().revision());
+        Ok(result)
+    }
 
+    // The same document-only operations serve individual edits and batch steps.
+    fn live_model_edit(&mut self, command: &str, args: Value) -> Result<Value, String> {
+        let id = if let Some(edit) = live_openings::operation(command) {
+            edit(self, args)?
+        } else if live_structure::handles(command) {
+            return live_structure::execute(&mut self.doc, command, args);
+        } else {
+            match command {
+                "create_wall" => self.live_add_wall(args)?,
+                "move_element" | "delete_element" => {
+                    return live_edit::execute(&mut self.doc, command, args)
+                }
+                _ => return Err("Unknown live MCP command".into()),
+            }
+        };
+        Ok(json!({"id":id,"element":self.doc.model().get(id)}))
+    }
+
+    fn live_add_wall(&mut self, args: Value) -> Result<ElementId, String> {
+        let model = self.doc.model();
         let wall: WallRequest = serde_json::from_value(args).map_err(|e| e.to_string())?;
         if model.level(wall.level_id).is_none() {
             return Err("Choose a level from live_inspect".into());
@@ -312,14 +316,8 @@ impl CreaBimApp {
                 return Err("An untyped wall has no layer boundaries".into());
             }
         }
-        self.use_active_wall_phase()?;
-        let id = planview::create_straight_wall(&mut self.doc, wall.level_id, &state, start, end)
-            .map_err(|e| e.to_string())?;
-        let model = self.doc.model();
-        Ok(
-            json!({"id": id, "element": model.get(id), "document_id": self.live_document_id,
-            "revision": model.revision()}),
-        )
+        planview::create_straight_wall(&mut self.doc, wall.level_id, &state, start, end)
+            .map_err(|e| e.to_string())
     }
 }
 

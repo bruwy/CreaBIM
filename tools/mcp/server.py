@@ -7,7 +7,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -212,6 +212,33 @@ if os.environ.get('CREABIM_MCP_PORT') and os.environ.get('CREABIM_MCP_TOKEN'):
         """
         return live_call('delete_element', {'element_id': element_id},
                          document_id, expected_revision)
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_get_schedule(document_id: str, expected_revision: int,
+                          category: Literal['Doors', 'Windows', 'Walls', 'Slabs', 'Structure',
+                                            'Furniture', 'Fixtures', 'Rooms', 'Materials',
+                                            'Drainage', 'Stairs', 'Parking'],
+                          by_type: bool = False, offset: int | None = None,
+                          limit: int | None = None) -> dict[str, Any]:
+        """Read the native schedule, including headings, formatted cells and full table totals.
+
+        Set by_type to group where supported. Materials groups by level. Pages contain 1–200
+        rows (default 50). Use live_get_quantities for numeric material quantities and costs.
+        """
+        args = _supplied(category=category, by_type=by_type, offset=offset, limit=limit)
+        return live_call('get_schedule', args, document_id, expected_revision)
+
+    @mcp.tool(annotations=READ_ONLY, structured_output=True)
+    def live_get_quantities(document_id: str, expected_revision: int, level_id: str | None = None,
+                            material_id: str | None = None, offset: int | None = None,
+                            limit: int | None = None) -> dict[str, Any]:
+        """Read quantities, rates and costs by material, optionally filtered by level and material.
+
+        priced_cost covers all matching priced materials across pages. It is null without rates
+        and partial when unpriced_count is positive. Pages default to 50 materials, maximum 200.
+        """
+        args = _supplied(level_id=level_id, material_id=material_id, offset=offset, limit=limit)
+        return live_call('get_quantities', args, document_id, expected_revision)
 
     @mcp.tool(annotations=DESTRUCTIVE, structured_output=True)
     def live_undo(document_id: str, expected_revision: int) -> dict[str, Any]:
